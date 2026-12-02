@@ -313,6 +313,8 @@ impl Tray {
         let driver = MenuItem::new(DRIVER_ITEM, driver::supported(), None);
         let quit = MenuItem::new("Quit Crossglide", true, None);
         let menu = Menu::new();
+        #[cfg(windows)]
+        menu.append(&MenuItem::new(autostart::launch_label(), false, None))?;
         menu.append(&headline)?;
         menu.append(&detail)?;
         menu.append(&PredefinedMenuItem::separator())?;

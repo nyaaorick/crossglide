@@ -124,7 +124,7 @@ The PC needs no full GUI. Today it runs the tray app, which runs the agent in th
 
 ## Dev workflow
 
-No packaging: no `.app` bundle, installer or Homebrew cask, and no release builds. Every machine runs dev builds from source, so nothing has to be built and shipped separately for each platform; that waits until the app is mature. Rust is compiled, so code is always built before it runs, but one command builds and runs everything, and rebuilds are incremental.
+Windows MSI 按用户安装，固定 UpgradeCode 和安装目录。开始菜单快捷方式和已启用的登录项指向安装目录中的同一托盘程序。驱动仍由用户在托盘确认后提权安装。打包和签名步骤见 [Windows 安装说明](../packaging/windows/README.md)。
 
 1. `git clone` the repo.
 2. `just tray` runs the tray app from source (on the Mac, double-click `scripts/tray.command`; on Windows, drag `scripts\tray.ps1` into PowerShell), and `just dev` runs only the agent. CMake is needed once, because the `opus` crate builds libopus from source.
