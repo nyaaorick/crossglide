@@ -812,7 +812,7 @@ mod tests {
                 tokio::try_join!(async { server.accept().await.unwrap().await }, connect).unwrap();
             assert_eq!(tls::peer_fingerprint(&mac_conn), Some(pc.fingerprint));
             assert_eq!(tls::peer_fingerprint(&pc_conn), Some(mac.fingerprint));
-            let hello = |rounds| {
+            let hello = |rounds: bool| {
                 let mut hello = Hello::ours();
                 if !rounds {
                     hello.features.retain(|f| f != crate::touch::ROUND_FEATURE);
@@ -1351,7 +1351,7 @@ mod tests {
                     panic!("旧连接不能再次接管");
                 };
                 assert!(
-                    message.contains("reconnect") && message.contains("upgrade"),
+                    message.contains("重新连接") && message.contains("升级"),
                     "{message}"
                 );
                 assert_eq!(attempt.await.unwrap(), response);
