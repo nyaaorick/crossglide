@@ -32,3 +32,9 @@ python packaging/windows/package.py
 [Windows Actions 作业](../../.github/workflows/package-windows.yml)支持手动运行及通过 `workflow_call` 调用。作业在一次性运行器上生成短期证书并在本机信任它，无需正式凭据或时间戳。作业使用 `packaging/windows/verify.ps1` 从开始菜单启动安装版，使用独立身份的本地对端验证配对连接。作业在托盘菜单中打开再关闭 **Start at login**，分别检查登录命令和注册表值的移除，再验证提权驱动入口、跨版本覆盖和卸载。MSI 仅在一次性运行器中用于验证。成功后作业上传 JSON 和 SHA-256 校验文件，并在摘要中记录提交和运行链接。公开发行前的依赖许可复核、随包声明和 Release 资产由 P14 汇总。
 
 For an owner-approved build on a personal Windows PC, follow the [personal preview bootstrap, upgrade and recovery commands](../../docs/personal-preview-windows.md).
+
+## Verifying release identity
+
+Build from a clean checkout. The JSON manifest records the full source commit in `commit`, the signed tray digest in `exe_sha256`, and the signed MSI digest in `sha256`. The packager hashes the signed tray before passing it to WiX.
+
+Dispatch the Windows packaging workflow on the candidate ref. After both a clean install and an upgrade, the workflow checks the MSI's ProductName and ProductVersion and reads the installed tray's PE version resource. Both products must report **Crossglide** and the Cargo version. The fixed PE product version and the MSI file table use a fourth component of zero. The installed tray's SHA-256 must match the signed input. The run summary records the commit, target, version and both digests.
