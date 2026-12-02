@@ -39,7 +39,7 @@ For locally built personal previews, see [how to pin the owner key and verify th
 | PC audio → Mac speakers | Working. Long-run drift and Ethernet numbers still to be measured |
 | Tray app: status, audio switch, start at login | Working |
 | Trackpad → virtual Windows Precision Touchpad | Working: pointer, switching by edge and hotkey, keyboard. Full gesture set being tested |
-| Edge hint (frosted-glass strip) | Built, being tested |
+| Edge hint (frosted-glass strip) | Stays on the handoff display while Windows has control. The hotkey uses the first configured edge, or the top if none are configured |
 | Install touchpad driver from the tray (Windows) | Working, checked on the PC |
 | Pairing code (fingerprints are copied by hand today) | Planned |
 | Clipboard sharing | Not started |

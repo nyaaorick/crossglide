@@ -179,11 +179,11 @@ fn publish(owner: InputOwner) {
     OWNER.send_replace(owner);
     if let Some(observer) = HINT.get() {
         observer(match owner {
-            InputOwner::Windows {
+            InputOwner::Windows { display, edge } => Some(Hint {
                 display,
-                edge: Some(edge),
-            } => Some(Hint { edge, display }),
-            _ => None,
+                edge: edge.unwrap_or(Edge::Top),
+            }),
+            InputOwner::Mac => None,
         });
     }
 }
@@ -1334,11 +1334,11 @@ mod tests {
         let hint = hints();
         let mut owner = subscribe_owner();
         for (mac_rounds, pc_rounds) in [(true, false), (false, true)] {
-            let mut mac = TestMac::new(vec![Edge::Left]);
+            let mut mac = TestMac::new(vec![Edge::Left, Edge::Bottom]);
             let mut peer = Peer::with_features(&mut mac, mac_rounds, pc_rounds).await;
             let enter = Request::TouchEnter {
                 entry: None,
-                returns: vec![Edge::Right],
+                returns: vec![Edge::Right, Edge::Top],
                 round: None,
             };
             let windows = InputOwner::Windows {
@@ -1409,6 +1409,13 @@ mod tests {
             next.tap.send(TapEvent::Hotkey).unwrap();
             assert_eq!(next.handle(enter).await, Response::Ok);
             wait_owner(&mut owner, windows).await;
+            assert_eq!(
+                *hint.borrow(),
+                Some(Hint {
+                    edge: Edge::Left,
+                    display: DISPLAY,
+                })
+            );
             next.press_input(2).await;
             next.conn.close(0u32.into(), b"disconnect");
             next.task.await.unwrap();
@@ -1419,7 +1426,7 @@ mod tests {
     async fn ownership_follows_only_the_current_confirmed_session() {
         let _exclusive = SESSION_TEST.lock().await;
         timeout(Duration::from_secs(30), async {
-            let hint = hints();
+            let mut hint = hints();
             let mut owner = subscribe_owner();
             assert_eq!(*owner.borrow_and_update(), InputOwner::Mac);
             assert!(request_owner(OwnerTarget::Windows).await.is_err());
@@ -1437,6 +1444,7 @@ mod tests {
                 })
                 .unwrap();
             assert!(request.await.unwrap().is_err());
+            assert_eq!(*hint.borrow(), None);
             assert!(!owner.has_changed().unwrap());
             assert!(!first.capture.active.load(SeqCst));
 
@@ -1461,6 +1469,7 @@ mod tests {
             let duplicate = tokio::spawn(request_owner(OwnerTarget::Windows));
             assert!(!owner.has_changed().unwrap());
             assert!(!first.capture.active.load(SeqCst));
+            assert_eq!(*hint.borrow(), None);
             reply.send(Response::Ok).unwrap();
             request.await.unwrap().unwrap();
             duplicate.await.unwrap().unwrap();
@@ -1468,7 +1477,12 @@ mod tests {
                 display: DISPLAY,
                 edge: None,
             };
+            let top = Some(Hint {
+                display: DISPLAY,
+                edge: Edge::Top,
+            });
             wait_owner(&mut owner, windows).await;
+            hint.wait_for(|value| *value == top).await.unwrap();
             request_owner(OwnerTarget::Windows).await.unwrap();
             assert!(!owner.has_changed().unwrap());
             first.tap.send(TapEvent::Hotkey).unwrap();
@@ -1479,10 +1493,11 @@ mod tests {
             first.tap.send(TapEvent::Hotkey).unwrap();
             first.enter().await.send(Response::Ok).unwrap();
             wait_owner(&mut owner, windows).await;
-            assert_eq!(*hint.borrow(), None);
+            hint.wait_for(|value| *value == top).await.unwrap();
             first.tap.send(TapEvent::CaptureLost).unwrap();
             first.leave().await;
             wait_owner(&mut owner, InputOwner::Mac).await;
+            hint.wait_for(Option::is_none).await.unwrap();
 
             first.takeover().await;
             first.capture.available.store(false, SeqCst);
@@ -1493,7 +1508,7 @@ mod tests {
 
             let old_request = tokio::spawn(request_owner(OwnerTarget::Windows));
             let stale = first.enter().await;
-            let mut second = Peer::connect(vec![Edge::Left]).await;
+            let mut second = Peer::connect(vec![Edge::Bottom, Edge::Left]).await;
             let edge_display = Rect { x: 0.0, ..DISPLAY };
             second
                 .tap
@@ -1506,7 +1521,7 @@ mod tests {
             let edge_enter = Request::TouchEnter {
                 round: None,
                 entry: Some((Edge::Right, 0.25)),
-                returns: vec![Edge::Right],
+                returns: vec![Edge::Top, Edge::Right],
             };
             assert_eq!(second.handle(edge_enter.clone()).await, Response::Ok);
             let at_edge = InputOwner::Windows {
@@ -1534,10 +1549,10 @@ mod tests {
             request_owner(OwnerTarget::Mac).await.unwrap();
             assert_eq!(second.handle(Request::TouchLeave).await, Response::Ok);
             wait_owner(&mut owner, InputOwner::Mac).await;
-            second.refuse_takeover(vec![Edge::Right]).await;
+            second.refuse_takeover(vec![Edge::Top, Edge::Right]).await;
             let sending = second.send_return(queued);
             let held = second.hold_return().await;
-            second.refuse_takeover(vec![Edge::Right]).await;
+            second.refuse_takeover(vec![Edge::Top, Edge::Right]).await;
             assert!(!second.capture.active.load(SeqCst));
             assert!(!owner.has_changed().unwrap());
             assert_eq!(*hint.borrow(), None);
@@ -1597,6 +1612,7 @@ mod tests {
             fourth.task.await.unwrap();
             wait_owner(&mut owner, InputOwner::Mac).await;
             assert!(!fourth.capture.active.load(SeqCst));
+            hint.wait_for(Option::is_none).await.unwrap();
 
             // 回执出错或超时后，即使后来收到 Ok，同一连接也保持释放。
             for response in [
