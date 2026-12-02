@@ -26,6 +26,18 @@ The screened versions of `cidermill-airplay` (0.2.8), `rairplay` (1.0.0), `rust-
 
 ## Installed app test on the current Mac
 
+On an Apple silicon Mac with an active IPv4 Wi-Fi or Ethernet connection, run the following command from the checkout with the verified release ZIP. You can pass the path to its extracted `Crossglide.app` in place of the ZIP. Stop any existing Crossglide AirPlay advertisement on the test LAN first.
+
+```sh
+python3 packaging/macos/verify_airplay.py target/package-macos/Crossglide-0.1.0-macos-arm64.zip
+```
+
+The check launches the bundled executable with a temporary home and a system-only PATH. It waits for the ordinary tray to hold its lock and checks for AirPlay state, TCP listeners and Bonjour announcements. It then starts the installed receiver three times using the same state directory. On the first active physical IPv4 interface, it checks the service count, resolves the hostname, port and TXT identity, checks the listening PID and connects to the resolved LAN address. The receiver must report the probe's source address and port.
+
+Each run prints the identity, endpoint, PID, accepted peer and exit status after Bonjour withdrawal and a successful wildcard rebind. The third run closes the stdout reader and makes another connection to trigger the broken-pipe failure. Run this multicast check explicitly on the publishing Mac. Issue #28 covers selection in Control Center.
+
+### Earlier installed app observations
+
 On December 2, 2026, an Apple M4 running macOS 27.2.1 (26B131) ran the arm64 app extracted from the locally built release ZIP. The macOS packaging recipe at `5f21af00` built the tray executable, staged it in the bundle, ad-hoc signed it and verified the extracted signature. Runtime checks used a temporary home and `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, without Cargo or UxPlay. Starting the tray normally produced its tray lock and no receiver identity, lock or Wi-Fi announcement. Running `crossglide airplay` printed usage and left an empty home unchanged.
 
 Across three runs of the installed `crossglide airplay start <state-directory>`, `dns-sd -B _airplay._tcp local.` showed one Crossglide entry on Wi-Fi (`en0`, interface 11). Each time, `dns-sd -L Crossglide _airplay._tcp local.` resolved `MacBook-Air-2.local.` on interface 11 with the current port, `deviceid=76:3B:D0:97:52:78` and `features=0x0`. A second process using that directory failed to acquire the lock. For each port, `lsof -nP -iTCP:<port> -sTCP:LISTEN` identified the installed executable's PID. A local client connected to the Mac's Wi-Fi IPv4 address.
