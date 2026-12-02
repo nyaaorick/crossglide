@@ -124,6 +124,8 @@ The PC needs no full GUI. Today it runs the tray app, which runs the agent in th
 
 ## Dev workflow
 
+Mac 安装版使用固定标识 `com.crossglide.tray`。启用登录启动后，LaunchAgent 直接执行安装目录内的程序，替换整个应用包即可沿用该路径。源码调试继续使用配置目录内的副本。构建、依赖许可清单与验证方法见 [macOS 平台说明](../packaging/macos/README.md)。
+
 Windows MSI 按用户安装，固定 UpgradeCode 和安装目录。开始菜单快捷方式和已启用的登录项指向安装目录中的同一托盘程序。驱动仍由用户在托盘确认后提权安装。打包和签名步骤见 [Windows 安装说明](../packaging/windows/README.md)。
 
 1. `git clone` the repo.
@@ -240,7 +242,7 @@ An ESP32-S3 plugged into the PC's USB port can appear as a keyboard, mouse or ev
 
 ## Licence and dependencies
 
-GPL-2.0-only for the whole project. It was chosen while Crossglide was planned as a Deskflow fork; no Deskflow code is in it now, so the licence is free to be reconsidered ([Open questions](#open-questions)). Dependency licences aren't checked, because this is for personal use and nothing is distributed. Before ever distributing binaries, check them: quinn's TLS crypto (`ring` or `aws-lc-rs`) requires Apache-2.0, which can't be combined with GPL-2.0.
+GPL-2.0-only for the whole project. It was chosen while Crossglide was planned as a Deskflow fork; no Deskflow code is in it now, so the licence is free to be reconsidered ([Open questions](#open-questions)). macOS 测试包随附锁定依赖的许可声明。公开分发前须解决 GPL-2.0-only 与 Apache-2.0 依赖的兼容问题。
 
 ## Decisions
 
@@ -249,7 +251,7 @@ GPL-2.0-only for the whole project. It was chosen while Crossglide was planned a
 | Languages | Rust for all code except the Windows driver, which is C | Swift (Mac-only, needs a Swift ↔ Rust bridge, second UI) |
 | Deskflow | None of its code or protocol: keys, touch and switching are Crossglide's own, in Rust. It was vendored as a submodule until 2026-09-30, when nothing used it | Keeping its C++ core (a second language and build system, and its protocol can't carry touch frames); staying protocol-compatible (limits every new feature) |
 | UI | One Rust UI (`tray-icon` + `egui`) on both OSes | Qt, Tauri (adds a web frontend) |
-| Licence | GPL-2.0-only; dependency licences not checked | A licence check (it blocks quinn's TLS crypto, which only matters when distributing) |
+| Licence | GPL-2.0-only；macOS 测试包收集依赖声明 | 公开发行前须解决与 Apache-2.0 依赖的兼容性 |
 | Transport | QUIC (`quinn`) over UDP: keys on a reliable stream, touch and audio as datagrams | Raw UDP (no encryption or reliable streams), TCP (head-of-line blocking) |
 | Audio | `cpal` + libopus, own jitter buffer | SonoBus (GPL-3.0, JUCE, built for multi-party) |
 | Touch capture | MultitouchSupport from Rust | `NSTouch` (only works while our window is focused) |

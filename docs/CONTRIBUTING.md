@@ -25,6 +25,10 @@ Building the Windows touchpad driver (only if you change `drivers/touchpad/touch
 | `just touchpad-driver` | Build, sign and install the virtual precision touchpad driver (Windows, administrator) |
 <!-- END AUTO-GENERATED -->
 
+## macOS 测试包
+
+在 Mac 上运行 `python3 packaging/macos/package.py`。本地与可复用工作流使用相同入口，产物位置、签名和公证配置见 [macOS 平台说明](../packaging/macos/README.md)。
+
 ## Before you open a pull request
 
 - [ ] `just lint` passes: `rustfmt` and `clippy`, with warnings as errors
