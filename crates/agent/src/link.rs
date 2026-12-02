@@ -96,11 +96,21 @@ pub async fn run(
     status: watch::Sender<Status>,
     stop: CancellationToken,
 ) -> Result<()> {
+    run_with_hello(settings, status, stop, Hello::ours).await
+}
+
+async fn run_with_hello(
+    settings: Settings,
+    status: watch::Sender<Status>,
+    stop: CancellationToken,
+    hello: fn() -> Hello,
+) -> Result<()> {
     let role = match settings.mode {
         Mode::Listen(_) => Role::Listen,
         Mode::Connect { .. } => Role::Connect,
     };
     let ctx = Arc::new(Ctx {
+        hello,
         role,
         peer: settings.peer,
         ours: settings.identity.fingerprint,
@@ -126,6 +136,7 @@ pub async fn run(
 
 /// What each connection's session needs.
 struct Ctx {
+    hello: fn() -> Hello,
     role: Role,
     peer: Fingerprint,
     ours: Fingerprint,
@@ -313,7 +324,9 @@ async fn session(conn: Connection, ctx: &Ctx) -> bool {
         return false;
     }
 
-    let (stream, hello) = match timeout(HELLO_TIMEOUT, control::open(&conn, ctx.role)).await {
+    let ours = (ctx.hello)();
+    let open = control::open_with_hello(&conn, ctx.role, &ours);
+    let (stream, hello) = match timeout(HELLO_TIMEOUT, open).await {
         Ok(Ok(opened)) => opened,
         Ok(Err(e)) => {
             let message = match conn.close_reason() {
@@ -340,7 +353,6 @@ async fn session(conn: Connection, ctx: &Ctx) -> bool {
         return false;
     }
 
-    let ours = Hello::ours();
     if hello.agent != ours.agent {
         warn!(
             "{} runs crossglide-agent {} and this machine runs {}",
@@ -621,6 +633,14 @@ mod tests {
         task: JoinHandle<Result<()>>,
     }
 
+    // 仅协商传输层，让测试独占两端的数据报接收队列。
+    fn transport_hello() -> Hello {
+        Hello {
+            features: Vec::new(),
+            ..Hello::ours()
+        }
+    }
+
     impl Agent {
         fn start(mode: Mode, identity: &Identity, peer: &Identity) -> Self {
             let (sender, status) = watch::channel(Status::default());
@@ -632,7 +652,12 @@ mod tests {
                 audio: None,
                 touch: None,
             };
-            let task = tokio::spawn(run(settings, sender, stop.clone()));
+            let task = tokio::spawn(run_with_hello(
+                settings,
+                sender,
+                stop.clone(),
+                transport_hello,
+            ));
             Self { status, stop, task }
         }
 
@@ -701,7 +726,8 @@ mod tests {
             .peer
             .unwrap();
 
-        assert_eq!(on_pc.hello, Hello::ours());
+        assert_eq!(on_mac.hello, transport_hello());
+        assert_eq!(on_pc.hello, transport_hello());
         // Both agents read the same clock here, so the offset is only measurement error.
         let clock = on_pc.clock.unwrap();
         assert!(clock.offset.abs() < 2_000_000, "{clock:?}");
