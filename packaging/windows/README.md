@@ -4,7 +4,7 @@
 
 目标系统为 Windows 11 x64。若启动时提示缺少 Visual C++ 运行库，可安装[微软 x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
 
-1. 从「构建并验证 Windows 安装包」作业下载 `Crossglide-windows-X64`，解压后运行 `Get-FileHash .\Crossglide-*.msi -Algorithm SHA256`。核对同目录的 `.sha256` 和 JSON 中的摘要、版本及架构。测试作业的签名证书仅在该运行器受信任。
+1. 按下方步骤在 Windows 验证环境构建 MSI，在 `target/package-windows/` 中运行 `Get-FileHash .\Crossglide-*.msi -Algorithm SHA256`。核对同目录的 `.sha256` 和 JSON 中的摘要、版本及架构。测试作业的签名证书仅在该运行器受信任。
 2. 退出正在运行的托盘程序，双击 MSI，为当前用户安装。开始菜单中的 **Crossglide** 指向 `%LOCALAPPDATA%\Crossglide\crossglide.exe`。打开托盘菜单可以看到「MSI 安装版」或「源码调试」。
 3. 在托盘选择 **Open config folder**。首次运行会在 `%APPDATA%\crossglide` 创建配对身份和 `agent.toml`。从两端的 `agent.log` 读取各自指纹，把对端指纹填入各自的 `peer_fingerprint`，再重启托盘程序。
 4. **Start at login** 控制当前用户的登录项。全新安装默认关闭；已有登录项在安装或升级时迁移。勾选后运行下方命令，输出应是带引号的安装版路径。**Install touchpad driver** 使用同一程序的 `--install-driver` 入口，经确认和 UAC 提权后安装内嵌驱动。
@@ -29,4 +29,4 @@ python packaging/windows/package.py
 
 脚本从 Cargo 读取版本，按锁文件构建 `x86_64-pc-windows-msvc`。现有驱动包支持 AMD64。MSI 使用固定的 UpgradeCode，每次发布递增三段数字版本。脚本先签名托盘程序，再封装、签名并验证 MSI。产物位于 `target/package-windows/`，包含 `Crossglide-<版本>-windows-x86_64.msi`、同名 MSI 的 `.sha256` 和记录版本、架构、Rust 目标、UpgradeCode、文件名与摘要的 JSON。
 
-[Windows Actions 作业](../../.github/workflows/package-windows.yml)支持手动运行及通过 `workflow_call` 调用。作业在一次性运行器上生成短期证书并在本机信任它，无需正式凭据或时间戳。作业使用 `packaging/windows/verify.ps1` 从开始菜单启动安装版，使用独立身份的本地对端验证配对连接。作业在托盘菜单中打开再关闭 **Start at login**，分别检查登录命令和注册表值的移除，再验证提权驱动入口、跨版本覆盖和卸载。成功后可从作业摘要下载 MSI 和校验文件。公开发行前的依赖许可复核、随包声明和 Release 资产由 P14 汇总。
+[Windows Actions 作业](../../.github/workflows/package-windows.yml)支持手动运行及通过 `workflow_call` 调用。作业在一次性运行器上生成短期证书并在本机信任它，无需正式凭据或时间戳。作业使用 `packaging/windows/verify.ps1` 从开始菜单启动安装版，使用独立身份的本地对端验证配对连接。作业在托盘菜单中打开再关闭 **Start at login**，分别检查登录命令和注册表值的移除，再验证提权驱动入口、跨版本覆盖和卸载。MSI 仅在一次性运行器中用于验证。成功后作业上传 JSON 和 SHA-256 校验文件，并在摘要中记录提交和运行链接。公开发行前的依赖许可复核、随包声明和 Release 资产由 P14 汇总。

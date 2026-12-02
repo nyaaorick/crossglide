@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/package-windows.yml'
+      - '.gitattributes'
       - 'packaging/windows/**'
       - 'crates/ui/**'
       - 'drivers/touchpad/package/**'
@@ -22,7 +23,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
       - name: 配置 WiX 和 Windows SDK
         shell: pwsh
         run: |
@@ -55,17 +55,19 @@ jobs:
         timeout-minutes: 10
         shell: pwsh
         run: ./packaging/windows/verify.ps1
-      - uses: actions/upload-artifact@v4
-        id: package
+      - name: 上传版本清单与 SHA-256 校验文件
+        uses: actions/upload-artifact@v4
         with:
-          name: Crossglide-windows-${{ runner.arch }}
-          path: target/package-windows/*
+          name: Crossglide-windows-${{ runner.arch }}-checksums
+          path: |
+            target/package-windows/*.json
+            target/package-windows/*.msi.sha256
           if-no-files-found: error
       - name: 记录安装验证结果
         shell: pwsh
         env:
-          ARTIFACT_URL: ${{ steps.package.outputs.artifact-url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           $run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
-          "提交 $env:GITHUB_SHA 的签名、安装、配对连接、托盘登录开关、驱动安装、升级和卸载验证通过。" >> $env:GITHUB_STEP_SUMMARY
-          "[查看运行记录]($run) · [下载 MSI 和校验文件]($env:ARTIFACT_URL)" >> $env:GITHUB_STEP_SUMMARY
+          "提交 $env:HEAD_SHA 的签名、安装、配对连接、托盘登录开关、驱动安装、升级和卸载验证通过。" >> $env:GITHUB_STEP_SUMMARY
+          "[查看运行记录]($run)" >> $env:GITHUB_STEP_SUMMARY

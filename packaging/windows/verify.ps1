@@ -108,10 +108,20 @@ try {
         } "切换 Start at login 后注册表值不符：$enabled"
     }
 
-    $helper = Start-Process $exe -Verb RunAs -ArgumentList '--install-driver' -PassThru
-    if (!$helper.WaitForExit(120000) -or $helper.ExitCode -ne 0) { throw '驱动安装入口失败' }
+    try {
+        $helper = Start-Process $exe -Verb RunAs -ArgumentList '--install-driver' -PassThru
+        if (!$helper.WaitForExit(120000)) { throw '驱动安装入口超过 120 秒仍未退出' }
+        if ($helper.ExitCode -ne 0) { throw "驱动安装入口退出码：$($helper.ExitCode)" }
+    } catch {
+        Get-Content $log -Tail 80 -ErrorAction SilentlyContinue
+        Get-Content "$env:SystemRoot\inf\setupapi.dev.log" -Tail 80 -ErrorAction SilentlyContinue
+        throw
+    }
+    $driverDir = "$env:ProgramFiles\Crossglide\driver"
+    signtool verify /pa /c "$driverDir\crossglide-touchpad.cat" "$driverDir\crossglide-touchpad.inf"
+    if ($LASTEXITCODE) { throw '解包的 INF 与已签名的驱动编录不匹配' }
     foreach ($source in Get-ChildItem drivers/touchpad/package) {
-        $installed = Join-Path "$env:ProgramFiles\Crossglide\driver" $source.Name
+        $installed = Join-Path $driverDir $source.Name
         if ((Get-FileHash $installed).Hash -ne (Get-FileHash $source.FullName).Hash) {
             throw "内嵌驱动文件不符：$installed"
         }
