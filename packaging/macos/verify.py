@@ -1,7 +1,6 @@
 """在两个隔离的用户目录验收下载到本机的 macOS 测试包。"""
 
 from contextlib import ExitStack
-import filecmp
 import hashlib
 import json
 import os
@@ -13,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from package import ROOT, notices
 
 
 def run(*args, **kwargs):
@@ -90,6 +91,25 @@ class Installation:
             'server="127.0.0.1"\n[touch]\nenabled=false\n')
 
 
+def check_resource(resource, expected):
+    if not resource.is_file():
+        raise ValueError(f"Missing resource: {resource.name}")
+    if resource.read_bytes() != expected.read_bytes():
+        raise ValueError(f"Resource differs from expected contents: {resource.name}")
+
+
+def verify_resources(resources, target):
+    check_resource(resources / "LICENSE", ROOT / "LICENSE")
+    sysroot = Path(output("rustc", "--print", "sysroot"))
+    check_resource(resources / "COPYRIGHT-library.html", sysroot / "share/doc/rust/COPYRIGHT-library.html")
+    metadata = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1",
+                                 "--filter-platform", target))
+    with tempfile.TemporaryDirectory() as work:
+        expected = Path(work)
+        notices(expected, metadata["packages"], target)
+        check_resource(resources / "THIRD-PARTY.txt", expected / "THIRD-PARTY.txt")
+
+
 def verify(directory):
     manifest_path, = directory.glob("*.json")
     manifest = json.loads(manifest_path.read_text())
@@ -114,9 +134,7 @@ def verify(directory):
         signature = run("codesign", "-dvv", mac.app, capture_output=True, text=True).stderr
         print(signature, flush=True)
         assert "Identifier=com.crossglide.tray" in signature and "adhoc" in signature
-        sysroot = Path(output("rustc", "--print", "sysroot"))
-        assert filecmp.cmp(sysroot / "share/doc/rust/COPYRIGHT-library.html",
-                           mac.app / "Contents/Resources/COPYRIGHT-library.html", shallow=False)
+        verify_resources(mac.app / "Contents/Resources", manifest["target"])
         own, remote = mac.first_launch(), peer.first_launch()
         port = free_port()
         mac.pair(remote, "listen", port)
