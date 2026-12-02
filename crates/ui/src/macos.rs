@@ -17,7 +17,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tokio::sync::mpsc;
 use tray_icon::menu::MenuEvent;
 
-use super::{Agent, REFRESH, Tray, View, hint::HintWindow, view};
+use super::{Agent, REFRESH, Tray, View, hint::HintWindow, update, view};
 
 struct ConnectionPanel(View);
 
@@ -220,12 +220,17 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
             panel: None,
         };
         state.refresh(cx);
-        // The first status is visible and a configured agent has started.
-        if state.agent.exited.is_none()
-            && let Some(path) = std::env::var_os("CROSSGLIDE_PREVIEW_READY")
-            && let Err(error) = std::fs::File::create_new(path)
-        {
-            tracing::warn!("could not acknowledge preview startup: {error}");
+        if let Some(path) = std::env::var_os("CROSSGLIDE_PREVIEW_READY") {
+            if state.agent.settings.is_err() || state.agent.exited.is_some() {
+                tracing::error!("the preview agent failed to start");
+                cx.quit();
+                return;
+            }
+            if let Err(error) = std::fs::File::create_new(path) {
+                tracing::error!("could not acknowledge preview startup: {error}");
+                cx.quit();
+                return;
+            }
         }
         cx.set_global(state);
         cx.on_app_quit(|cx| {
@@ -249,9 +254,15 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
             }
         })
         .detach();
-        cx.spawn(async |cx| {
+        let update_exit = update::start();
+        cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(REFRESH).await;
+                if update_exit.try_recv().is_ok() {
+                    tracing::info!("quitting to apply the staged personal preview");
+                    let _ = cx.update(App::quit);
+                    break;
+                }
                 if cx.update_global::<MacTray, _>(MacTray::refresh).is_err() {
                     break;
                 }
