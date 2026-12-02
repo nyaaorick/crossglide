@@ -6,6 +6,7 @@ from pathlib import Path
 import plistlib
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -56,8 +57,17 @@ def exercise(binary, home):
         assert trial.returncode == 1
         assert not ready.exists()
         assert "the preview agent failed to start" in (config.parent / "agent.log").read_text()
-        config.write_text(f'role="listen"\nport={free_port()}\npeer_fingerprint="'
+        port = free_port()
+        config.write_text(f'role="listen"\nport={port}\npeer_fingerprint="'
                           + ":".join(["01"] * 32) + '"\n[touch]\nenabled=false\n')
+        with socket.socket(type=socket.SOCK_DGRAM) as occupied:
+            occupied.bind(("0.0.0.0", port))
+            trial = subprocess.run([exe], env=dict(os.environ, CROSSGLIDE_PREVIEW_READY=str(ready)),
+                                   timeout=10)
+            assert trial.returncode == 1
+            assert not ready.exists()
+            assert f"can't listen on UDP 0.0.0.0:{port}" in (config.parent / "agent.log").read_text()
+
         (helper / "background-python").write_text(sys.executable)
         process = subprocess.Popen([exe])
         try:

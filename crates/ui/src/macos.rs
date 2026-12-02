@@ -143,6 +143,7 @@ struct MacTray {
     agent: Agent,
     tray: Tray,
     dir: PathBuf,
+    ready_file: Option<PathBuf>,
     hint: HintWindow,
     panel: Option<WindowHandle<ConnectionPanel>>,
 }
@@ -153,11 +154,25 @@ impl MacTray {
     fn refresh(&mut self, cx: &mut App) {
         self.agent.check();
         let status = view(&self.agent);
-        if self.tray.shown.as_ref() == Some(&status) {
-            return;
+        if self.tray.shown.as_ref() != Some(&status) {
+            refresh_panel(&mut self.panel, &status, cx);
+            self.tray.show(status);
         }
-        refresh_panel(&mut self.panel, &status, cx);
-        self.tray.show(status);
+
+        if let Some(path) = &self.ready_file {
+            if self.agent.settings.is_err() || self.agent.exited.is_some() {
+                tracing::error!("the preview agent failed to start");
+                std::process::exit(1);
+            }
+            if self.agent.status().started {
+                if let Err(error) = std::fs::File::create_new(path) {
+                    tracing::error!("could not acknowledge preview startup: {error}");
+                    self.agent.stop();
+                    std::process::exit(1);
+                }
+                self.ready_file = None;
+            }
+        }
     }
 
     fn open_panel(&mut self, cx: &mut App) {
@@ -216,21 +231,11 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
             agent,
             tray,
             dir,
+            ready_file: std::env::var_os("CROSSGLIDE_PREVIEW_READY").map(PathBuf::from),
             hint: HintWindow::default(),
             panel: None,
         };
         state.refresh(cx);
-        if let Some(path) = std::env::var_os("CROSSGLIDE_PREVIEW_READY") {
-            if state.agent.settings.is_err() || state.agent.exited.is_some() {
-                tracing::error!("the preview agent failed to start");
-                std::process::exit(1);
-            }
-            if let Err(error) = std::fs::File::create_new(path) {
-                tracing::error!("could not acknowledge preview startup: {error}");
-                state.agent.stop();
-                std::process::exit(1);
-            }
-        }
         cx.set_global(state);
         cx.on_app_quit(|cx| {
             tracing::info!("quitting");
