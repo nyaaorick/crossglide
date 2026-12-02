@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trust"))
 from preview_source import Source, version_tuple
-from preview import Preview
+from preview import Preview, main
 import native
 
 
@@ -32,6 +32,7 @@ class Desktop:
         self.exe = exe
         exe.parent.mkdir(parents=True)
         self.running = False
+        self.holders = set()
         self.login = None
         self.fail_start = None
         self.interrupt_install = None
@@ -43,6 +44,9 @@ class Desktop:
 
     def installed_version(self):
         return self.exe.read_text() if self.exe.exists() else "uninstalled"
+
+    def installed_pids(self):
+        return self.holders
 
     def wait_for_exit(self):
         self.events.append(("wait", self.installed_version()))
@@ -187,15 +191,69 @@ class PreviewTest(unittest.TestCase):
             self.assertEqual(self.preview.check(), 10)
             self.assertEqual(self.controller().check(), 10)
             discover.assert_called_once_with("0.1.9")
-        for permission in ("", "apply\n"):
-            with (patch("sys.stdin", io.StringIO(permission)),
-                  patch("sys.stdout", io.StringIO()) as reply):
-                self.controller().change("staged", from_tray=True)
-                self.assertEqual(reply.getvalue(), "ready\n")
-                if not permission:
-                    self.assert_installed("0.1.9")
-                    self.assertEqual(self.native.events, [])
+        requester = 103
+        receiver = 205
+        self.native.holders = {requester, receiver}
+        journal = self.preview.journal.read_bytes()
+        staged = json.loads(journal)["staged"]
+        package = self.preview.artifact(staged)
+        package_bytes = package.read_bytes()
+
+        def handshake(pid, permission):
+            with (patch.dict(sys.modules, native=self.native),
+                  patch("preview.HERE", self.root),
+                  patch("sys.argv", ["preview.py", "apply-from-tray", str(pid)]),
+                  patch("sys.stdout", io.StringIO()) as reply,
+                  patch("sys.stdin") as request,
+                  patch("sys.stderr", io.StringIO())):
+                def respond():
+                    self.assertEqual(reply.getvalue(), "ready\n")
+                    self.native.events.append(("ready", pid))
+                    if permission:
+                        self.native.events.append(("apply", pid))
+                        self.native.running = False
+                        self.native.holders.remove(pid)
+                        self.native.events.append(("exit", pid))
+                    return permission
+
+                request.readline.side_effect = respond
+                try:
+                    main()
+                except SystemExit as error:
+                    self.assertEqual(error.code, 1)
+                return reply.getvalue()
+
+        def assert_retained():
+            self.assertTrue(self.native.running)
+            self.assert_installed("0.1.9")
+            self.assertEqual(self.preview.journal.read_bytes(), journal)
+            self.assertEqual(package.read_bytes(), package_bytes)
+
+        busy_reply = handshake(requester, "")
+        assert_retained()
+        self.assertEqual(self.native.holders, {requester, receiver})
+        self.assertEqual(busy_reply, "")
+        self.assertEqual(self.native.events, [])
+
+        self.native.holders.remove(receiver)
+        self.assertEqual(handshake(receiver, ""), "")
+        with patch.object(self.native, "installed_pids", side_effect=RuntimeError("Unknown path")):
+            self.assertEqual(handshake(requester, ""), "")
+        self.assertEqual(self.native.events, [])
+        assert_retained()
+
+        self.assertEqual(handshake(requester, ""), "ready\n")
+        self.assertEqual(self.native.events, [("ready", requester)])
+        assert_retained()
+        self.native.events.clear()
+        self.assertEqual(handshake(requester, "apply\n"), "ready\n")
+        self.assertEqual(self.native.events, [
+            ("ready", requester), ("apply", requester), ("exit", requester),
+            ("wait", "0.1.9"), ("install", "0.1.10"), ("start", "0.1.10"),
+        ])
         self.assert_installed("0.1.10")
+        self.assertTrue(self.native.running)
+        self.assertEqual(json.loads(self.preview.journal.read_text())["current"], staged)
         self.assertEqual(self.builds, ["0.1.9", "0.1.10"])
 
     def test_rejected_verification_never_builds_or_replaces_stage(self):

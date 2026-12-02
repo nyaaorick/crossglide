@@ -69,13 +69,33 @@ def installed_version():
     return version
 
 
+# Both the tray preflight and the final wait must identify the same executable.
+_INSTALLED_PROCESS = r"""
+    $exe = Join-Path $env:LOCALAPPDATA 'Crossglide\crossglide.exe'
+    function Test-InstalledProcess($p) {
+        if (!$p.ExecutablePath) {
+            throw "Cannot verify the executable path of Crossglide PID $($p.ProcessId)"
+        }
+        return $p.ExecutablePath -eq $exe
+    }
+"""
+
+
+def installed_pids():
+    output = _powershell(_INSTALLED_PROCESS + """
+        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='crossglide.exe'")) {
+            if (Test-InstalledProcess $p) { $p.ProcessId }
+        }
+    """)
+    return {int(pid) for pid in output.splitlines()}
+
+
 def wait_for_exit():
     # An interrupted Python helper can leave its msiexec client alive. Wait
     # through that transaction before inspecting registration or starting one.
     packages = Path(__file__).resolve().parent / "packages"
     env = dict(os.environ, CROSSGLIDE_PREVIEW_CACHE=str(packages))
-    _powershell(r"""
-        $exe = Join-Path $env:LOCALAPPDATA 'Crossglide\crossglide.exe'
+    _powershell(_INSTALLED_PROCESS + r"""
         $cache = $env:CROSSGLIDE_PREVIEW_CACHE + '\'
         $filter = "Name='crossglide.exe' OR Name='msiexec.exe'"
         do {
@@ -88,10 +108,7 @@ def wait_for_exit():
                     }
                     continue
                 }
-                if (!$p.ExecutablePath) {
-                    throw "Cannot verify the executable path of Crossglide PID $($p.ProcessId)"
-                }
-                if ($p.ExecutablePath -eq $exe) { $busy = $true }
+                if (Test-InstalledProcess $p) { $busy = $true }
             }
             if ($busy) { Start-Sleep -Milliseconds 500 }
         } while ($busy)
