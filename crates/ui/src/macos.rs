@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crossglide_agent::touch::{self, Hint};
+use crossglide_agent::touch::{self, Hint, InputOwner, OwnerTarget};
 use gpui::{
     App, Application, Bounds, FontWeight, Global, TitlebarOptions, Window, WindowAppearance,
     WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, rgb, size,
@@ -14,16 +14,61 @@ use objc2_app_kit::{
 };
 use objc2_foundation::NSString;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use tokio::sync::mpsc;
-use tray_icon::menu::MenuEvent;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 
 use super::{Agent, REFRESH, Tray, View, hint::HintWindow, update, view};
 
-struct ConnectionPanel(View);
+use super::panel::{
+    InputState, PanelStatus, PanelWindows, action_label, activate_or_open_panel, refresh_panel,
+};
+
+pub(super) struct InputMenu {
+    owner: MenuItem,
+    windows: MenuItem,
+    mac: MenuItem,
+}
+
+impl InputMenu {
+    pub(super) fn append(menu: &Menu) -> anyhow::Result<Self> {
+        let owner = MenuItem::new(InputState::Disconnected.label(), false, None);
+        let windows = MenuItem::new(action_label(OwnerTarget::Windows), false, None);
+        let mac = MenuItem::new(action_label(OwnerTarget::Mac), false, None);
+        menu.append(&owner)?;
+        menu.append(&windows)?;
+        menu.append(&mac)?;
+        Ok(Self {
+            owner,
+            windows,
+            mac,
+        })
+    }
+
+    fn show(&self, status: &PanelStatus) {
+        self.owner.set_text(status.input.label());
+        self.windows
+            .set_enabled(status.action() == Some(OwnerTarget::Windows));
+        self.mac
+            .set_enabled(status.action() == Some(OwnerTarget::Mac));
+    }
+
+    fn target(&self, event: &MenuEvent) -> Option<OwnerTarget> {
+        if event.id == *self.windows.id() {
+            Some(OwnerTarget::Windows)
+        } else if event.id == *self.mac.id() {
+            Some(OwnerTarget::Mac)
+        } else {
+            None
+        }
+    }
+}
+
+struct ConnectionPanel(PanelStatus);
 
 impl ConnectionPanel {
-    fn new(status: View, window: &Window) -> Self {
-        // GPUI paints text into a Metal layer. Expose the same two lines to VoiceOver.
+    fn new(status: PanelStatus, window: &Window) -> Self {
+        // GPUI paints text into a Metal layer. Expose the status to VoiceOver.
         if let Ok(handle) = HasWindowHandle::window_handle(window)
             && let RawWindowHandle::AppKit(handle) = handle.as_raw()
         {
@@ -32,8 +77,10 @@ impl ConnectionPanel {
             native.setAccessibilityElement(true);
             native.setAccessibilityRole(Some(unsafe { NSAccessibilityStaticTextRole }));
             native.setAccessibilityLabel(Some(&NSString::from_str(&format!(
-                "{}. {}",
-                status.headline, status.detail
+                "{}. {}. {}",
+                status.headline,
+                status.detail,
+                status.input.label()
             ))));
         }
         Self(status)
@@ -70,15 +117,41 @@ impl Render for ConnectionPanel {
                     .text_color(rgb(detail))
                     .child(self.0.detail.clone()),
             )
+            .child(
+                div()
+                    .mt_2()
+                    .text_color(rgb(headline))
+                    .child(self.0.input.label()),
+            )
+            .when_some(self.0.action(), |panel, target| {
+                panel.child(
+                    div()
+                        .id("change-input-owner")
+                        .mt_2()
+                        .px_3()
+                        .py_1()
+                        .bg(rgb(headline))
+                        .text_color(rgb(background))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .child(action_label(target))
+                        .on_click(move |_, _, cx| {
+                            // Refresh the panel after GPUI returns this window to the app.
+                            cx.defer(move |cx| {
+                                cx.update_global::<MacTray, _>(|tray, cx| tray.request(target, cx))
+                            });
+                        }),
+                )
+            })
+            .when(self.0.pending, |panel| {
+                panel.child(
+                    div()
+                        .mt_2()
+                        .text_color(rgb(detail))
+                        .child("Switching input…"),
+                )
+            })
     }
-}
-
-trait PanelWindows {
-    type Handle: Copy;
-
-    fn activate_panel(&mut self, panel: Self::Handle) -> bool;
-    fn open(&mut self, status: &View) -> Option<Self::Handle>;
-    fn show_status(&mut self, panel: Self::Handle, status: &View) -> bool;
 }
 
 impl PanelWindows for App {
@@ -90,8 +163,8 @@ impl PanelWindows for App {
             .is_ok()
     }
 
-    fn open(&mut self, status: &View) -> Option<Self::Handle> {
-        let bounds = Bounds::centered(None, size(px(420.), px(170.)), self);
+    fn open(&mut self, status: &PanelStatus) -> Option<Self::Handle> {
+        let bounds = Bounds::centered(None, size(px(420.), px(235.)), self);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(300.), px(120.))),
@@ -113,7 +186,7 @@ impl PanelWindows for App {
         }
     }
 
-    fn show_status(&mut self, panel: Self::Handle, status: &View) -> bool {
+    fn show_status(&mut self, panel: Self::Handle, status: &PanelStatus) -> bool {
         panel
             .update(self, |panel, window, cx| {
                 *panel = ConnectionPanel::new(status.clone(), window);
@@ -123,27 +196,14 @@ impl PanelWindows for App {
     }
 }
 
-fn activate_or_open_panel<W: PanelWindows>(
-    panel: &mut Option<W::Handle>,
-    status: &View,
-    windows: &mut W,
-) {
-    if !panel.is_some_and(|handle| windows.activate_panel(handle)) {
-        *panel = windows.open(status);
-    }
-}
-
-fn refresh_panel<W: PanelWindows>(panel: &mut Option<W::Handle>, status: &View, windows: &mut W) {
-    if panel.is_some_and(|handle| !windows.show_status(handle, status)) {
-        *panel = None;
-    }
-}
-
 struct MacTray {
     agent: Agent,
     tray: Tray,
     dir: PathBuf,
     ready_file: Option<PathBuf>,
+    owner: watch::Receiver<InputOwner>,
+    request_task: Option<JoinHandle<()>>,
+    shown: Option<PanelStatus>,
     hint: HintWindow,
     panel: Option<WindowHandle<ConnectionPanel>>,
 }
@@ -151,12 +211,38 @@ struct MacTray {
 impl Global for MacTray {}
 
 impl MacTray {
+    fn snapshot(&self) -> (View, PanelStatus) {
+        let mut status = self.agent.status();
+        status.peer = status.peer.filter(|p| p.conn.close_reason().is_none());
+        let peer = status.peer.as_ref();
+        let available = self
+            .agent
+            .settings
+            .as_ref()
+            .is_ok_and(|s| s.touch.is_some())
+            && peer.is_some_and(|p| p.hello.features.iter().any(|f| f == touch::FEATURE));
+        let input = InputState::confirmed(peer.is_some(), available, *self.owner.borrow());
+        let connection = view(&self.agent, status);
+        let panel = PanelStatus {
+            headline: connection.headline.clone(),
+            detail: connection.detail.clone(),
+            input,
+            pending: self
+                .request_task
+                .as_ref()
+                .is_some_and(|task| !task.is_finished()),
+        };
+        (connection, panel)
+    }
+
     fn refresh(&mut self, cx: &mut App) {
         self.agent.check();
-        let status = view(&self.agent);
-        if self.tray.shown.as_ref() != Some(&status) {
-            refresh_panel(&mut self.panel, &status, cx);
-            self.tray.show(status);
+        let (connection, panel) = self.snapshot();
+        self.tray.show(connection);
+        if self.shown.as_ref() != Some(&panel) {
+            self.tray.input.show(&panel);
+            refresh_panel(&mut self.panel, &panel, cx);
+            self.shown = Some(panel);
         }
 
         if let Some(path) = &self.ready_file {
@@ -178,17 +264,28 @@ impl MacTray {
     fn open_panel(&mut self, cx: &mut App) {
         cx.activate(true);
         // refresh() runs before the tray starts receiving menu events.
-        let status = self
-            .tray
-            .shown
-            .as_ref()
-            .expect("tray has an initial status");
+        let status = self.shown.as_ref().expect("tray has an initial status");
         activate_or_open_panel(&mut self.panel, status, cx);
+    }
+
+    fn request(&mut self, target: OwnerTarget, cx: &mut App) {
+        // Recheck the confirmed owner in case an edge or hotkey beat the click.
+        let (_, panel) = self.snapshot();
+        panel.request(target, |target| {
+            self.request_task = Some(self.agent.runtime.spawn(async move {
+                if let Err(error) = touch::request_owner(target).await {
+                    tracing::warn!("input switch failed: {error:#}");
+                }
+            }));
+        });
+        self.refresh(cx);
     }
 
     fn menu(&mut self, menu: MenuEvent, cx: &mut App) {
         if menu.id == *self.tray.panel.id() {
             self.open_panel(cx);
+        } else if let Some(target) = self.tray.input.target(&menu) {
+            self.request(target, cx);
         } else if menu.id == *self.tray.quit.id() {
             cx.quit();
         } else {
@@ -232,6 +329,9 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
             tray,
             dir,
             ready_file: std::env::var_os("CROSSGLIDE_PREVIEW_READY").map(PathBuf::from),
+            owner: touch::subscribe_owner(),
+            request_task: None,
+            shown: None,
             hint: HintWindow::default(),
             panel: None,
         };
@@ -274,75 +374,4 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
         })
         .detach();
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Color;
-
-    #[derive(Default)]
-    struct Windows {
-        // An empty entry represents a panel closed by the user.
-        panels: Vec<Option<View>>,
-        activations: Vec<usize>,
-    }
-
-    impl PanelWindows for Windows {
-        type Handle = usize;
-
-        fn activate_panel(&mut self, panel: usize) -> bool {
-            self.activations.push(panel);
-            self.panels[panel].is_some()
-        }
-
-        fn open(&mut self, status: &View) -> Option<usize> {
-            self.panels.push(Some(status.clone()));
-            Some(self.panels.len() - 1)
-        }
-
-        fn show_status(&mut self, panel: usize, status: &View) -> bool {
-            let Some(shown) = &mut self.panels[panel] else {
-                return false;
-            };
-            *shown = status.clone();
-            true
-        }
-    }
-
-    #[test]
-    fn panel_reuses_live_window_and_reopens_with_latest_tray_status() {
-        let waiting = View {
-            color: Color::Grey,
-            headline: "Waiting".into(),
-            detail: "Not connected yet".into(),
-        };
-        let connected = View {
-            color: Color::Green,
-            headline: "Connected to PC".into(),
-            detail: "Audio is off".into(),
-        };
-        let mut windows = Windows::default();
-        let mut panel = None;
-
-        activate_or_open_panel(&mut panel, &waiting, &mut windows);
-        activate_or_open_panel(&mut panel, &waiting, &mut windows);
-        assert_eq!(windows.activations, [0]);
-        assert_eq!(windows.panels, [Some(waiting.clone())]);
-
-        refresh_panel(&mut panel, &connected, &mut windows);
-        assert_eq!(windows.panels, [Some(connected.clone())]);
-
-        windows.panels[0] = None;
-        activate_or_open_panel(&mut panel, &connected, &mut windows);
-        assert_eq!(panel, Some(1));
-        assert_eq!(windows.panels[1].as_ref(), Some(&connected));
-
-        windows.panels[1] = None;
-        refresh_panel(&mut panel, &waiting, &mut windows);
-        assert_eq!(panel, None);
-        assert_eq!(windows.panels, [None, None]);
-        activate_or_open_panel(&mut panel, &waiting, &mut windows);
-        assert_eq!(windows.panels[2].as_ref(), Some(&waiting));
-    }
 }

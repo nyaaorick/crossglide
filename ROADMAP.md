@@ -226,6 +226,8 @@ A minimal tray app, brought forward from M6 so the Mac and PC setup can be used 
 
 The menu shows the connection and the audio state (device, and latency on the Mac), and has: Audio on/off (reconnects; not remembered after a restart), Open log, Open config folder, Start at login (a `Run` registry value on Windows, pointing at the exe that set it; a LaunchAgent on macOS, pointing at a copy of the newest build in the config directory, since macOS stalls a login item that lives in Desktop or Documents. `just tray` and `scripts/tray.command` sign the Mac build with the Apple Development certificate, so its Accessibility permission survives rebuilds), and Quit, which tells the other machine it's stopping. The log goes to the terminal and to `agent.log`. Only one copy runs per user.
 
+The Mac connection panel and menu support directed handoff and return for the personal/v0.1.3 candidate (#2). Linux panel-state tests cover pending and confirmed ownership, a failed takeover, external ownership changes, disconnect and reconnect. Paired Mac and PC observations, including quit during handoff, were skipped on Linux. #70 tracks publication.
+
 The Mac tray shows a soft red glow around the handoff display while Windows has input control. The tray also has an *Install touchpad driver* item (greyed out with "(Windows only)" on the Mac). Touch must work when the app starts at login. See the [touchpad milestone](#touchpad-m10-brought-forward) for coverage.
 
 Mac 已有[可签名的安装测试包](packaging/macos/README.md)，Windows 已有[可签名并支持原地升级的测试 MSI](packaging/windows/README.md)。两个平台均通过 `agent.toml` 设置和配对。公开发行产物和依赖许可复核待后续汇总。
