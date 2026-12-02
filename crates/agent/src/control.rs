@@ -66,11 +66,19 @@ impl Control {
 /// Opens the control stream (connecting side) or accepts it (listening side), sends our hello
 /// and reads the peer's.
 pub async fn open(conn: &Connection, role: Role) -> Result<(Stream, Hello)> {
+    open_with_hello(conn, role, &Hello::ours()).await
+}
+
+pub(crate) async fn open_with_hello(
+    conn: &Connection,
+    role: Role,
+    ours: &Hello,
+) -> Result<(Stream, Hello)> {
     let (mut send, mut recv) = match role {
         Role::Connect => conn.open_bi().await?,
         Role::Listen => conn.accept_bi().await?,
     };
-    proto::write(&mut send, &Hello::ours()).await?;
+    proto::write(&mut send, ours).await?;
     let hello = proto::read(&mut recv)
         .await?
         .context("the peer closed the control stream before its hello")?;
