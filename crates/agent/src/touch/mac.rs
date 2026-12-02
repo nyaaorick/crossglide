@@ -1,4 +1,3 @@
-// GitHub Actions scope control for #29.
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU16};
 use std::sync::{Arc, Mutex};
