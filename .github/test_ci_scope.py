@@ -102,7 +102,6 @@ class PackageScopeTests(unittest.TestCase):
 
     def test_target_build_inputs(self):
         self.assertFalse(self.changed("Cargo.lock", "other/src/lib.rs", "app/README.md"))
-        self.assertTrue(self.changed(".cargo/config.toml"))
         self.assertTrue(self.changed("leaf/src/lib.rs"))
         (self.head / "leaf/build.rs").touch()
         self.assertTrue(self.changed("leaf/build.rs"))
@@ -111,6 +110,58 @@ class PackageScopeTests(unittest.TestCase):
         manifest.write_text(manifest.read_text().replace('path = "leaf"',
                                                          'path = "leaf", features = ["extra"]'))
         self.assertTrue(self.changed("Cargo.toml"))
+
+    def test_target_config(self):
+        path = ".cargo/config.toml"
+        config = self.head / path
+        config.parent.mkdir()
+        mac = "aarch64-apple-darwin"
+        config.write_text(f'[target.{mac}]\nrustflags = ["-C", "debuginfo=1"]\n')
+        self.assertFalse(self.changed(path))
+        self.assertTrue(self.changed(path, target=mac))
+        (self.base / path).parent.mkdir()
+        config.rename(self.base / path)
+        self.assertFalse(self.changed(path))
+        self.assertTrue(self.changed(path, target=mac))
+        config.write_text('[target.x86_64-pc-windows-msvc]\nrustflags = ["-C", "debuginfo=1"]\n')
+        self.assertTrue(self.changed(path))
+
+    def test_cfg_target_config(self):
+        path = ".cargo/config"
+        config = self.head / path
+        config.parent.mkdir()
+        config.write_text("""[target.'cfg(all(unix, target_os = "macos"))']
+rustflags = ["-C", "debuginfo=1"]
+""")
+        self.assertFalse(self.changed(path))
+        self.assertTrue(self.changed(path, target="aarch64-apple-darwin"))
+        with config.open("a") as stream:
+            stream.write("""\n[target.'cfg(windows)']\nrustflags = ["-C", "debuginfo=1"]\n""")
+        self.assertTrue(self.changed(path))
+        (self.base / path).parent.mkdir()
+        (self.base / path).write_text(config.read_text().replace("debuginfo=1", "debuginfo=2", 1))
+        self.assertFalse(self.changed(path))
+
+    def test_release_profile(self):
+        for checkout, level in ((self.base, 2), (self.head, 1)):
+            with (checkout / "Cargo.toml").open("a") as stream:
+                stream.write(f'\n[profile.dev.package.other]\nopt-level = {level}\n')
+        self.assertFalse(self.changed("Cargo.toml"))
+        with (self.head / "Cargo.toml").open("a") as stream:
+            stream.write('\n[profile.release.package.leaf]\nopt-level = 1\n')
+        self.assertTrue(self.changed("Cargo.toml"))
+
+    def test_external_build_script(self):
+        path = "scripts/build.rs"
+        for checkout in (self.base, self.head):
+            manifest = checkout / "leaf/Cargo.toml"
+            manifest.write_text(manifest.read_text().replace(
+                "[package]", f'[package]\nbuild = "../{path}"'))
+            (checkout / path).parent.mkdir()
+            (checkout / path).write_text("fn main() {}")
+        (self.head / path).write_text('fn main() { println!("cargo:rustc-env=REVIEW=1"); }')
+        self.assertTrue(self.changed(path))
+        self.assertFalse(self.changed("scripts/unrelated.rs"))
 
     def test_manifest_inputs(self):
         for checkout in (self.base, self.head):

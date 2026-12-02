@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -89,10 +90,62 @@ def build_graph(directory, target, roots):
     return graphs, local
 
 
+def keep_release_profile(data):
+    release = data.pop("profile", {}).get("release", {})
+    if release:
+        data["profile"] = {"release": release}
+
+
+def matching_cfg_tables(directory, target, predicates):
+    # Ask Cargo to resolve the predicates using a dependency feature for each match.
+    # The path-only probe needs neither a target SDK nor registry access.
+    if not predicates:
+        return set()
+    with tempfile.TemporaryDirectory(dir=directory) as temp:
+        probe = Path(temp)
+        (probe / "dep").mkdir()
+        manifest = '[package]\nname="probe"\nversion="0.1.0"\n[workspace]\nresolver="2"\n[lib]\npath="lib.rs"\n'
+        dep = '[package]\nname="matched"\nversion="0.1.0"\n[lib]\npath="lib.rs"\n[features]\n'
+        for index, predicate in enumerate(predicates):
+            manifest += f'[target.{json.dumps(predicate)}.dependencies]\n'
+            manifest += f'matched = {{path="dep", features=["table{index}"]}}\n'
+            dep += f'table{index} = []\n'
+        (probe / "lib.rs").touch()
+        (probe / "dep/lib.rs").touch()
+        (probe / "Cargo.toml").write_text(manifest, encoding="utf-8")
+        (probe / "dep/Cargo.toml").write_text(dep, encoding="utf-8")
+        features = subprocess.check_output([
+            "cargo", "tree", "--offline", "--manifest-path", str(probe / "Cargo.toml"),
+            "--target", target, "--prefix", "none", "--format", "{f}",
+        ], cwd=directory, text=True).strip().split(",")
+    return {key for index, key in enumerate(predicates) if f"table{index}" in features}
+
+
+def config_settings(directory, target):
+    # Cargo prefers the extensionless file when both names exist.
+    for name in (".cargo/config", ".cargo/config.toml"):
+        path = directory / name
+        if path.is_file():
+            with path.open("rb") as stream:
+                data = tomllib.load(stream)
+            break
+    else:
+        return {}
+    keep_release_profile(data)
+    targets = data.pop("target", {})
+    predicates = [key for key in targets if key.startswith("cfg(")]
+    applicable = matching_cfg_tables(directory, target, predicates) | {target}
+    for key, settings in targets.items():
+        if key in applicable:
+            data.setdefault("target", {})[key] = settings
+    return data
+
+
 def manifest_settings(path):
     # Cargo 图记录解析后的依赖和 feature；edition、构建脚本、bin 等另行比较。
     with path.open("rb") as stream:
         data = tomllib.load(stream)
+    keep_release_profile(data)
     for key in ("dependencies", "build-dependencies", "dev-dependencies", "target", "features"):
         data.pop(key, None)
     for key in ("dependencies", "members", "exclude", "default-members"):
@@ -100,12 +153,13 @@ def manifest_settings(path):
     return data
 
 
-def dependency_aliases(directory, target, local_dirs):
+def registered_inputs(directory, target, local_dirs):
     # cargo tree 打印包名，编译时传给 --extern 的依赖别名要从解析结果读取。
     metadata = json.loads(subprocess.check_output([
         "cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target,
     ], cwd=directory))
-    directories = {directory.resolve() / d for d in local_dirs}
+    checkout = directory.resolve()
+    directories = {checkout / d for d in local_dirs}
     local = {package["id"]: package["name"] for package in metadata["packages"]
              if Path(package["manifest_path"]).parent in directories}
     names = {package["id"]: package["name"] for package in metadata["packages"]}
@@ -118,7 +172,14 @@ def dependency_aliases(directory, target, local_dirs):
                     kind["kind"] != "dev" for kind in dep["dep_kinds"]
                 ):
                     aliases.add((local[node["id"]], dep["name"], name))
-    return aliases
+    sources = {
+        Path(entry["src_path"]).resolve()
+        for package in metadata["packages"] if package["id"] in local
+        for entry in package["targets"]
+        if not {"test", "bench", "example"}.intersection(entry["kind"])
+    }
+    return aliases, {p.relative_to(checkout).as_posix() for p in sources
+                     if p.is_relative_to(checkout)}
 
 
 def package_changed(paths, base, head, target, roots, inputs):
@@ -128,7 +189,10 @@ def package_changed(paths, base, head, target, roots, inputs):
              and PLATFORM_FILES.get(p, platform) == platform]
     if not paths:
         return False
-    if any(p in {".cargo/config", ".cargo/config.toml", "rust-toolchain.toml",
+    if {".cargo/config", ".cargo/config.toml"}.intersection(paths):
+        if config_settings(base, target) != config_settings(head, target):
+            return True
+    if any(p in {"rust-toolchain.toml",
                  "rust-toolchain", ".gitattributes", ".github/ci-scope.py"}
            or any(p == i or p.startswith(i.rstrip("/") + "/") for i in inputs)
            for p in paths):
@@ -145,10 +209,11 @@ def package_changed(paths, base, head, target, roots, inputs):
                 return True
         elif path.startswith(directories):
             return True
-    if manifests.intersection(paths):
-        # workspace 清单也可以为成员提供继承的依赖别名。
-        return dependency_aliases(base, target, old_dirs) != dependency_aliases(head, target, new_dirs)
-    return False
+    old_aliases, old_sources = registered_inputs(base, target, old_dirs)
+    new_aliases, new_sources = registered_inputs(head, target, new_dirs)
+    if (old_sources | new_sources).intersection(paths):
+        return True
+    return bool(manifests.intersection(paths)) and old_aliases != new_aliases
 
 
 if __name__ == "__main__":
