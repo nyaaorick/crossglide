@@ -67,6 +67,10 @@ Both tray icons turn green when they're connected, and PC audio starts playing o
 
 Settings live in `agent.toml` in `~/Library/Application Support/crossglide` on the Mac and `%APPDATA%\crossglide` on the PC (`[touch] edges`, `hotkey`, and whether the Command key acts as Windows or Ctrl). Logs are in `agent.log` beside it.
 
+## 在 Mac 上验证 AirPlay 接收端
+
+接收端默认关闭。安装 UxPlay 1.73.6 后，在工作区运行 `cargo run -p crossglide-airplay -- start`，按 Ctrl+C 停止。此入口用于 #10 的本机验证；托盘尚未提供开关。安装依赖、在控制中心选择设备的步骤和当前实测结果见[屏幕镜像验证指南](docs/airplay.md)。
+
 ## Repository
 
 | Path | What's there |
