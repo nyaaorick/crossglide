@@ -18,13 +18,13 @@ The host test creates a disposable Git publisher and SSH keys. Its subprocess la
 
 ## Observations
 
-The 0.1.0 baseline ZIP had SHA-256 `e492c9b81cbf3589f431fb2e6632f0d183a163a483bd8ad1c51c68b269e29dac`. The release build, archive extraction and strict code-signature verification succeeded. The external bootstrap operated on this existing installation.
+The 0.1.0 baseline ZIP had SHA-256 `331cb02f3437cea0cd9d58c516394e386584d217c20171e640926514ceda4d09`. The release build, archive extraction and strict code-signature verification succeeded. The baseline came from `2bed99bbaf71` and predated the readiness signal. The candidate fixtures included the repair from `50c100b`.
 
 | Operation | Host observation |
 | --- | --- |
-| Prepare 0.1.1 | The paired 0.1.0 tray (PID 52556) kept running while the helper built commit `e938bd9ca12f00d7bbfbeaeadc55f2c810771681` in its verified checkout. Applying while it held the tray lock returned an error and left 0.1.1 staged. |
-| Upgrade and restart | After the baseline exited, the helper started the locally signed 0.1.1 executable (PID 58360) at the original path. The peer logged a fresh connection. A separately labeled LaunchAgent then started the same executable as PID 58382 in the temporary home and reconnected. |
+| Prepare 0.1.1 | The paired 0.1.0 tray (PID 92752) kept running while the helper built commit `a915a5ee2e7888d5c26cf5ebca82a41e7c57d0c5` in its verified checkout. Applying while it held the tray lock returned an error and left 0.1.1 staged. |
+| Upgrade and restart | After the baseline exited, the helper started the locally signed 0.1.1 executable (PID 592) at the original path. The peer logged a fresh connection. A separately labeled LaunchAgent then started the same executable as PID 1006 in the temporary home and reconnected. |
 | Reject or fail preparation | A request for 0.1.0 failed the version check. A 0.1.4 tag signed by a different key failed SSH verification. The signed 0.1.3 fixture passed source verification and its packaging process exited 1. All three left the running 0.1.1 PID and installed-version record intact. |
-| Fail at startup | The signed 0.1.2 fixture at `8c7befdb079c43e5145bf54177e9be2ebf227934` produced a tray that exited 73 (PID 63827). Applying it returned an error, restored 0.1.1, and started the restored tray from the same path (PID 63854). Both trays logged a new connection. A subsequent recovery call kept the restored PID. |
+| Fail at startup | The signed 0.1.2 fixture at `ad3a41dc8fb91c17e5b3f6d81708bb3d027e462d` held the tray lock for five seconds and exited 73 (PID 9814) before creating its menu bar item or acknowledging startup. Applying it returned an error, restored 0.1.1, and started the restored tray from the same path (PID 10106). Both trays logged a new connection. A subsequent recovery call kept the restored PID. |
 
-The test compares SHA-256 digests of `cert.pem`, `key.pem`, `agent.toml` and `com.crossglide.tray.plist` after each restart. All four matched the paired baseline. The certificate file digest was `833cdd353b44c13aa3d82a89c0d269d402049b2ca54c62a438ebdcce88e87d7b`. The enabled login job still pointed directly to `Crossglide.app/Contents/MacOS/crossglide`.
+The test compares SHA-256 digests of `cert.pem`, `key.pem`, `agent.toml` and `com.crossglide.tray.plist` after each restart. All four matched the paired baseline. The certificate file digest was `63fb8167facb4b5248866cdb58e2ac7d5be977fb9854893e386cf0a8932ceef3`. The enabled login job still pointed directly to `Crossglide.app/Contents/MacOS/crossglide`.
