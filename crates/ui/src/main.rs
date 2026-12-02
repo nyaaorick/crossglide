@@ -7,13 +7,17 @@
 
 mod autostart;
 mod driver;
+#[cfg(target_os = "macos")]
 mod hint;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::run;
 
 use std::fs::{self, File, TryLockError};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Result;
 use crossglide_agent::app::{self, LOG_FILE};
@@ -21,11 +25,7 @@ use crossglide_agent::audio::AudioStatus;
 use crossglide_agent::config;
 use crossglide_agent::identity::Identity;
 use crossglide_agent::link::{self, Mode, Settings, Status};
-use crossglide_agent::touch::{self, Hint};
 use crossglide_audio::device::Source;
-use hint::HintWindow;
-use tao::event::{Event, StartCause};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -293,7 +293,10 @@ struct Tray {
     open_log: MenuItem,
     open_config: MenuItem,
     login: CheckMenuItem,
+    #[cfg(not(target_os = "macos"))]
     driver: MenuItem,
+    #[cfg(target_os = "macos")]
+    panel: MenuItem,
     quit: MenuItem,
     shown: Option<View>,
 }
@@ -327,6 +330,10 @@ impl Tray {
         menu.append(&headline)?;
         menu.append(&detail)?;
         menu.append(&PredefinedMenuItem::separator())?;
+        #[cfg(target_os = "macos")]
+        let panel = MenuItem::new("Open connection panel", true, None);
+        #[cfg(target_os = "macos")]
+        menu.append(&panel)?;
         menu.append(&audio)?;
         menu.append(&open_log)?;
         menu.append(&open_config)?;
@@ -352,10 +359,38 @@ impl Tray {
             open_log,
             open_config,
             login,
+            #[cfg(not(target_os = "macos"))]
             driver,
+            #[cfg(target_os = "macos")]
+            panel,
             quit,
             shown: None,
         })
+    }
+
+    fn action(&self, menu: &MenuEvent, agent: &mut Agent, dir: &Path) {
+        if menu.id == *self.audio.id() {
+            agent.audio = self.audio.is_checked();
+            info!(
+                "audio turned {} in the tray",
+                if agent.audio { "on" } else { "off" }
+            );
+            agent.stop();
+            agent.start();
+        } else if menu.id == *self.open_log.id() {
+            open(&dir.join(LOG_FILE));
+        } else if menu.id == *self.open_config.id() {
+            open(dir);
+        } else if menu.id == *self.login.id() {
+            let on = self.login.is_checked();
+            match autostart::set(on) {
+                Ok(()) => info!("start at login turned {}", if on { "on" } else { "off" }),
+                Err(e) => {
+                    error!("{e:#}");
+                    self.login.set_checked(!on);
+                }
+            }
+        }
     }
 
     fn show(&mut self, view: View) {
@@ -378,39 +413,27 @@ impl Tray {
 }
 
 /// What wakes the event loop from other threads.
+#[cfg(not(target_os = "macos"))]
 enum UiEvent {
     Menu(MenuEvent),
-    /// The Mac's edge hint should show, or go away.
-    Hint(Option<Hint>),
     /// The touchpad driver install finished, with this text for its menu item.
     Driver(String),
 }
 
-fn run(mut agent: Agent, dir: PathBuf) -> ! {
-    #[allow(unused_mut)]
-    let mut event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
-    #[cfg(target_os = "macos")]
-    {
-        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
-        // A menu bar item only: no Dock icon.
-        event_loop.set_activation_policy(ActivationPolicy::Accessory);
-    }
+#[cfg(not(target_os = "macos"))]
+fn run(mut agent: Agent, dir: std::path::PathBuf) -> ! {
+    use std::time::Instant;
+    use tao::event::{Event, StartCause};
+    use tao::event_loop::{ControlFlow, EventLoopBuilder};
+
+    let event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let menu_proxy = proxy.clone();
     MenuEvent::set_event_handler(Some(move |event| {
         let _ = menu_proxy.send_event(UiEvent::Menu(event));
     }));
-    let driver_proxy = proxy.clone();
-    let proxy = Mutex::new(proxy);
-    touch::on_hint(move |hint| {
-        if let Ok(proxy) = proxy.lock() {
-            let _ = proxy.send_event(UiEvent::Hint(hint));
-        }
-    });
-
     let mut tray: Option<Tray> = None;
-    let mut hint_window = HintWindow::default();
-    event_loop.run(move |event, target, control_flow| {
+    event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + REFRESH);
         match event {
             // The tray icon can only be made once the event loop runs.
@@ -425,7 +448,6 @@ fn run(mut agent: Agent, dir: PathBuf) -> ! {
                     return;
                 }
             },
-            Event::UserEvent(UiEvent::Hint(hint)) => hint_window.set(target, hint),
             Event::UserEvent(UiEvent::Driver(text)) => {
                 if let Some(tray) = &tray {
                     tray.driver.set_text(text);
@@ -434,32 +456,11 @@ fn run(mut agent: Agent, dir: PathBuf) -> ! {
             }
             Event::UserEvent(UiEvent::Menu(menu)) => {
                 let Some(tray) = &tray else { return };
-                if menu.id == *tray.audio.id() {
-                    agent.audio = tray.audio.is_checked();
-                    info!(
-                        "audio turned {} in the tray",
-                        if agent.audio { "on" } else { "off" }
-                    );
-                    agent.stop();
-                    agent.start();
-                } else if menu.id == *tray.open_log.id() {
-                    open(&dir.join(LOG_FILE));
-                } else if menu.id == *tray.open_config.id() {
-                    open(&dir);
-                } else if menu.id == *tray.login.id() {
-                    let on = tray.login.is_checked();
-                    match autostart::set(on) {
-                        Ok(()) => info!("start at login turned {}", if on { "on" } else { "off" }),
-                        Err(e) => {
-                            error!("{e:#}");
-                            tray.login.set_checked(!on);
-                        }
-                    }
-                } else if menu.id == *tray.driver.id() {
+                if menu.id == *tray.driver.id() {
                     // Off until it's over, so a second click can't start a second install.
                     tray.driver.set_enabled(false);
                     info!("installing the touchpad driver");
-                    let proxy = driver_proxy.clone();
+                    let proxy = proxy.clone();
                     driver::start(move |result| {
                         let text = match result {
                             Ok(()) => "Touchpad driver installed (install again)".to_string(),
@@ -475,6 +476,8 @@ fn run(mut agent: Agent, dir: PathBuf) -> ! {
                     agent.stop();
                     *control_flow = ControlFlow::Exit;
                     return;
+                } else {
+                    tray.action(&menu, &mut agent, &dir);
                 }
             }
             _ => {}

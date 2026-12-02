@@ -4,6 +4,7 @@
 //! `--install-driver` and Windows' permission prompt; that copy does the installing as an
 //! administrator and the tray hears how it went from its exit code.
 
+#[cfg(not(target_os = "macos"))]
 use anyhow::Result;
 
 /// Starts the elevated copy that does the installing.
@@ -16,6 +17,7 @@ pub const fn supported() -> bool {
 
 /// Asks, installs in an elevated copy of this program, and calls `done` with how it went.
 /// Returns at once; the work happens on a thread of its own.
+#[cfg(not(target_os = "macos"))]
 pub fn start(done: impl FnOnce(Result<()>) + Send + 'static) {
     std::thread::spawn(move || done(platform::install_elevated()));
 }
@@ -207,8 +209,10 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
+    #[cfg(not(target_os = "macos"))]
     use anyhow::{Result, bail};
 
+    #[cfg(not(target_os = "macos"))]
     pub fn install_elevated() -> Result<()> {
         bail!("the touchpad driver is for Windows PCs")
     }
