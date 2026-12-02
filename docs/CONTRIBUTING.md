@@ -19,7 +19,7 @@ Building the Windows touchpad driver (only if you change `drivers/touchpad/touch
 | `just dev` | Run the agent |
 | `just tray` | Build and run the tray app from source, with its log in the terminal |
 | `just test` | Run all Rust tests |
-| `just lint` | Check formatting and clippy warnings |
+| `just lint` | Check project documentation, Rust formatting and clippy warnings |
 | `just spike` | Run the M1 audio spike, e.g. `just spike recv` (see ROADMAP.md) |
 | `just deny` | Check dependencies for advisories, bans and unknown sources |
 | `just touchpad-driver` | Build, sign and install the virtual precision touchpad driver (Windows, administrator) |
