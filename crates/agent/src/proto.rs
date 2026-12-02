@@ -16,7 +16,11 @@ use crate::clock::Nanos;
 pub const PROTOCOL: u32 = 1;
 
 /// Optional features this agent supports. One is used only when both sides list it.
-const FEATURES: &[&str] = &[crate::audio::FEATURE, crate::touch::FEATURE];
+const FEATURES: &[&str] = &[
+    crate::audio::FEATURE,
+    crate::touch::FEATURE,
+    crate::touch::ROUND_FEATURE,
+];
 
 /// Largest message either side accepts.
 const MAX_FRAME: usize = 1 << 20;
@@ -91,6 +95,8 @@ pub enum Request {
     /// through and how far along it, or none to leave the pointer where it is (the hotkey);
     /// `returns` are the PC edges that lead back to the Mac.
     TouchEnter {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round: Option<u64>,
         entry: Option<(Edge, f64)>,
         returns: Vec<Edge>,
     },
@@ -228,6 +234,14 @@ mod tests {
                 body: Request::Unknown
             }
         );
+    }
+
+    #[test]
+    fn legacy_touch_enter_keeps_its_wire_format() {
+        let legacy = serde_json::json!({"type": "touch_enter", "entry": null, "returns": []});
+        let request: Request = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(matches!(request, Request::TouchEnter { round: None, .. }));
+        assert_eq!(serde_json::to_value(request).unwrap(), legacy);
     }
 
     #[test]

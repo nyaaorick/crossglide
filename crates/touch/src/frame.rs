@@ -11,6 +11,7 @@
 //! | Button   | 1 byte  | 1 while the trackpad is clicked                        |
 //! | Count    | 1 byte  | Contacts that follow, at most [`MAX_CONTACTS`]         |
 //! | Contacts | 6 each  | Slot, flags (bit 0: touching), x and y (big-endian)    |
+//! | Round    | 8 bytes | Version 2 only, big-endian ID from TouchEnter          |
 //!
 //! Positions are fractions of the trackpad's width and height in 1/65535, from its top left.
 
@@ -18,6 +19,7 @@ use std::fmt;
 
 pub const MAGIC: u8 = b'T';
 pub const VERSION: u8 = 1;
+const ROUND_VERSION: u8 = 2;
 /// Contacts a frame (and the virtual touchpad) carries; Windows needs at most 5 for gestures.
 pub const MAX_CONTACTS: usize = 5;
 
@@ -46,9 +48,17 @@ pub struct Frame {
 
 impl Frame {
     pub fn encode(&self) -> Vec<u8> {
+        self.encode_for_round(None)
+    }
+
+    pub fn encode_for_round(&self, round: Option<u64>) -> Vec<u8> {
         let count = self.contacts.len().min(MAX_CONTACTS);
-        let mut out = Vec::with_capacity(HEADER_LEN + count * CONTACT_LEN);
-        out.extend_from_slice(&[MAGIC, VERSION]);
+        let (version, trailer_len) = match round {
+            Some(_) => (ROUND_VERSION, 8),
+            None => (VERSION, 0),
+        };
+        let mut out = Vec::with_capacity(HEADER_LEN + count * CONTACT_LEN + trailer_len);
+        out.extend_from_slice(&[MAGIC, version]);
         out.extend_from_slice(&self.seq.to_be_bytes());
         out.extend_from_slice(&self.time.to_be_bytes());
         out.extend_from_slice(&[u8::from(self.button), count as u8]);
@@ -57,17 +67,35 @@ impl Frame {
             out.extend_from_slice(&c.x.to_be_bytes());
             out.extend_from_slice(&c.y.to_be_bytes());
         }
+        if let Some(round) = round {
+            out.extend_from_slice(&round.to_be_bytes());
+        }
         out
     }
 
     pub fn decode(packet: &[u8]) -> Result<Self, FrameError> {
+        Self::decode_body(packet, VERSION)
+    }
+
+    /// Accept exactly the wire format and takeover ID confirmed on this connection.
+    pub fn decode_for_round(packet: &[u8], round: Option<u64>) -> Option<Self> {
+        match round {
+            None => Self::decode(packet).ok(),
+            Some(id) => {
+                let body = packet.strip_suffix(&id.to_be_bytes()[..])?;
+                Self::decode_body(body, ROUND_VERSION).ok()
+            }
+        }
+    }
+
+    fn decode_body(packet: &[u8], version: u8) -> Result<Self, FrameError> {
         if packet.len() < HEADER_LEN {
             return Err(FrameError::TooShort(packet.len()));
         }
         if packet[0] != MAGIC {
             return Err(FrameError::NotAFrame(packet[0]));
         }
-        if packet[1] != VERSION {
+        if packet[1] != version {
             return Err(FrameError::Version(packet[1]));
         }
         let count = packet[9] as usize;
@@ -267,6 +295,25 @@ mod tests {
         let packet = frame.encode();
         assert_eq!(packet.len(), 10 + 2 * 6);
         assert_eq!(Frame::decode(&packet), Ok(frame));
+    }
+
+    #[test]
+    fn datagrams_require_the_negotiated_version_and_exact_round() {
+        let frame = Frame {
+            button: true,
+            ..Frame::default()
+        };
+        let id = Some(0x1122_3344_5566_7788);
+        let tagged = frame.encode_for_round(id);
+        assert_eq!(Frame::decode_for_round(&tagged, id), Some(frame.clone()));
+        assert_eq!(Frame::decode_for_round(&tagged, Some(1)), None);
+        assert_eq!(Frame::decode_for_round(&tagged, None), None);
+        assert_eq!(
+            Frame::decode_for_round(&tagged[..tagged.len() - 1], id),
+            None
+        );
+        assert_eq!(Frame::decode_for_round(&frame.encode(), id), None);
+        assert_eq!(Frame::decode_for_round(&frame.encode(), None), Some(frame));
     }
 
     #[test]

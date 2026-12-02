@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+quartz-test-events = []
+
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
 

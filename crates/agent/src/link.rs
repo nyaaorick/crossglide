@@ -454,7 +454,15 @@ async fn session(conn: Connection, ctx: &Ctx) -> bool {
         };
         if features.iter().any(|f| f == touch::FEATURE) {
             let listening = ctx.role == Role::Listen;
-            touch::serve(session, ctx.touch.as_ref(), listening, touch_requests).await;
+            let rounds = features.iter().any(|f| f == touch::ROUND_FEATURE);
+            touch::serve(
+                session,
+                ctx.touch.as_ref(),
+                listening,
+                touch_requests,
+                rounds,
+            )
+            .await;
         } else {
             if ctx.role == Role::Listen && ctx.touch.is_some() {
                 info!(

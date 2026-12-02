@@ -158,6 +158,12 @@ flowchart LR
 
 **输入归属。** Mac 菜单、面板和提示可以通过 `touch::subscribe_owner()` 读取当前会话的决定。边缘、快捷键和 `request_owner(OwnerTarget::Windows)` 共用接管流程。会话记录触发屏幕及可选边缘，在对端确认且本地捕获仍有效时发布 `InputOwner::Windows`。即使没有配置边缘，订阅者也可读取触发屏幕。切回、捕获中断或会话结束时，Mac 恢复输入并撤去提示。会话在请求接管前为 `TouchLeave` 预留队列位置，以便超时或取消时释放对端。Windows 更新器可通过 `touch::injection_active()` 读取注入线程的状态。Windows 判定边缘返回时立即释放按键和触点，直到 Mac 对该次 `TouchReturn` 回复 `Response::Ok` 才允许同一连接再次接管。等待期间仍处理 `TouchLeave`；返回出错或超时后，该连接继续拒绝接管。
 
+Mac 进程只安装一次 Quartz 事件监听器。每个连接独占自己的触控板采集句柄。采集停止时，会话先恢复 Mac 输入、撤去提示并通知对端释放，再重新打开设备。如果打开失败，会话每两秒重试。恢复后，下一次推过边缘或按下快捷键会发起新的接管请求。
+
+**Touch takeover rounds.** When both hellos advertise `touch` and `touch-round`, each reliable `TouchEnter` carries a strictly increasing unsigned 64-bit `round`. The Mac starts sending after the PC acknowledges that request. Each version 2 touch datagram appends the same ID in big-endian order after the contacts. Windows checks the active round and wire version before comparing sequence numbers or writing a report. After release, a delayed button-down from the previous capture is discarded even if its sequence number matches the first frame from the replacement.
+
+With a peer that advertises only `touch`, the first takeover uses the original `TouchEnter` and version 1 datagrams. Once that takeover ends, the upgraded endpoint requires a new QUIC connection for another takeover and reports that reconnecting or upgrading both endpoints will restore touch. A new connection isolates legacy datagrams from the previous one. Pairing, audio and other negotiated features continue on the existing connection.
+
 **Edge hint.** While the PC has control, the Mac shows a frosted-glass strip over the edge the pointer left through, on the display it left from; it goes away the moment control returns, by any route (push, hotkey or dropped connection). Entering by the hotkey has no exit edge: the first entry in `edges` stands in for it, and with no `edges` there's no strip. The strip needs the tray app, since only its event loop can own a window; the plain `crossglide-agent` command goes without.
 
 ### Installing the driver from the tray

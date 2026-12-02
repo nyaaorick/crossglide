@@ -9,7 +9,7 @@
 use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -78,8 +78,28 @@ unsafe extern "C" {
 type Sink = Box<dyn FnMut(Vec<Contact>, u32) + Send>;
 
 struct CaptureState {
+    started: Instant,
     tracker: Tracker,
     sink: Sink,
+}
+
+impl CaptureState {
+    fn new(sink: Sink) -> Self {
+        Self {
+            started: Instant::now(),
+            tracker: Tracker::default(),
+            sink,
+        }
+    }
+
+    fn frame(&mut self, entered: Instant, fingers: &[Finger], time: u32) {
+        // 回调可能在取锁前跨过新句柄或新接管。先判定归属，再更新触点槽位。
+        if entered > self.started
+            && let Some(contacts) = self.tracker.update(fingers)
+        {
+            (self.sink)(contacts, time);
+        }
+    }
 }
 
 static CAPTURE: Mutex<Option<CaptureState>> = Mutex::new(None);
@@ -91,6 +111,7 @@ extern "C" fn on_frame(
     timestamp: f64,
     _frame: c_int,
 ) -> c_int {
+    let entered = Instant::now();
     let fingers = if fingers.is_null() || count <= 0 {
         &[][..]
     } else {
@@ -108,9 +129,8 @@ extern "C" fn on_frame(
         .collect();
     if let Ok(mut state) = CAPTURE.lock()
         && let Some(state) = state.as_mut()
-        && let Some(contacts) = state.tracker.update(&fingers)
     {
-        (state.sink)(contacts, (timestamp * 10_000.0) as u64 as u32);
+        state.frame(entered, &fingers, (timestamp * 10_000.0) as u64 as u32);
     }
     0
 }
@@ -126,6 +146,12 @@ unsafe impl Send for Capture {}
 unsafe impl Sync for Capture {}
 
 impl Capture {
+    /// 开始一轮独立的触点跟踪，已经进入回调的旧样本不会交给新的接收者。
+    pub fn replace_sink(&self, sink: impl FnMut(Vec<Contact>, u32) + Send + 'static) {
+        let mut state = CAPTURE.lock().expect("trackpad capture lock poisoned");
+        *state = Some(CaptureState::new(Box::new(sink)));
+    }
+
     /// 没有手指按下时也能检查采集是否存活。
     pub fn is_running(&self) -> bool {
         // SAFETY: self.list 在整个查询期间持有 self.device。
@@ -179,10 +205,7 @@ pub fn open_capture(
         return Err("this Mac has no trackpad".into());
     };
     let capture = Capture { list, device };
-    *state = Some(CaptureState {
-        tracker: Tracker::default(),
-        sink: Box::new(sink),
-    });
+    *state = Some(CaptureState::new(Box::new(sink)));
     drop(state);
     // SAFETY: capture 持有设备引用，在释放时注销回调。
     unsafe {
@@ -256,6 +279,7 @@ unsafe extern "C" {
     fn CGEventTapEnable(tap: CfMachPort, enable: bool);
     fn CGEventTapIsEnabled(tap: CfMachPort) -> bool;
     fn CGEventCreate(source: *const c_void) -> CgEvent;
+    fn CGEventGetTimestamp(event: CgEvent) -> u64;
     fn CGEventGetLocation(event: CgEvent) -> CgPoint;
     fn CGEventGetFlags(event: CgEvent) -> u64;
     fn CGEventGetIntegerValueField(event: CgEvent, field: u32) -> i64;
@@ -406,6 +430,14 @@ pub enum TapEvent {
 /// State the tap shares with the agent.
 #[derive(Debug, Default)]
 pub struct Shared {
+    input: Mutex<(Weak<TapInput>, u64)>,
+    port: Mutex<Option<TapPort>>,
+    interruptions: AtomicU64,
+}
+
+/// 每次打开采集设备时创建。回调从入口到投递都使用同一份状态。
+pub struct TapInput {
+    events: Box<dyn Fn(TapEvent) + Send + Sync>,
     /// The PC has control: swallow the Mac's input.
     pub active: AtomicBool,
     /// The trackpad (or a mouse button) is pressed, while the PC has control.
@@ -413,8 +445,6 @@ pub struct Shared {
     /// An edge push was reported and the agent hasn't dealt with it yet; set by the tap,
     /// cleared by the agent.
     pub switching: AtomicBool,
-    port: Mutex<Option<TapPort>>,
-    interruptions: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -423,7 +453,37 @@ struct TapPort(CfMachPort);
 // SAFETY: Quartz 允许跨线程查询事件监听端口。Shared 的锁保护查询期间的引用。
 unsafe impl Send for TapPort {}
 
+impl TapInput {
+    pub fn new(events: impl Fn(TapEvent) + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            events: Box::new(events),
+            active: AtomicBool::new(false),
+            button: AtomicBool::new(false),
+            switching: AtomicBool::new(false),
+        })
+    }
+}
+
+// Quartz timestamps use nanoseconds of system uptime.
+fn uptime_ns() -> u64 {
+    const CLOCK_UPTIME_RAW: u32 = 8;
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock: u32) -> u64;
+    }
+    unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+}
+
 impl Shared {
+    pub fn attach(&self, input: &Arc<TapInput>) {
+        let mut current = self.input.lock().unwrap();
+        *current = (Arc::downgrade(input), uptime_ns());
+    }
+
+    fn input(&self) -> Option<(Arc<TapInput>, u64)> {
+        let current = self.input.lock().unwrap();
+        Some((current.0.upgrade()?, current.1))
+    }
+
     /// 捕获即使已恢复，握手也能识别在确认到达前发生的中断。
     pub fn interruptions(&self) -> u64 {
         self.interruptions.load(Relaxed)
@@ -444,7 +504,6 @@ struct Tap {
     hotkey: Hotkey,
     edges: Vec<Edge>,
     shared: Arc<Shared>,
-    events: Box<dyn Fn(TapEvent) + Send>,
     /// The hotkey's key is down; its repeats and release are swallowed too.
     hotkey_down: bool,
     displays: Vec<Rect>,
@@ -484,16 +543,29 @@ fn modifiers(flags: u64) -> u8 {
 impl Tap {
     /// Decides one event: `true` passes it on, `false` swallows it.
     fn handle(&mut self, kind: u32, event: CgEvent) -> bool {
-        let active = self.shared.active.load(Relaxed);
+        let input = self.shared.input();
         // SAFETY (every Quartz call below): `event` is this callback's live event.
-        match kind {
-            event::TAP_DISABLED_BY_TIMEOUT | event::TAP_DISABLED_BY_USER_INPUT => {
-                self.shared.interruptions.fetch_add(1, Relaxed);
-                self.hotkey_down = false;
-                (self.events)(TapEvent::CaptureLost);
-                unsafe { CGEventTapEnable(self.port, true) };
-                return true;
+        if matches!(
+            kind,
+            event::TAP_DISABLED_BY_TIMEOUT | event::TAP_DISABLED_BY_USER_INPUT
+        ) {
+            self.shared.interruptions.fetch_add(1, Relaxed);
+            self.hotkey_down = false;
+            if let Some((input, _)) = input {
+                (input.events)(TapEvent::CaptureLost);
             }
+            unsafe { CGEventTapEnable(self.port, true) };
+            return true;
+        }
+        let Some((input, attached_at)) = input else {
+            self.hotkey_down = false;
+            return true;
+        };
+        let active = input.active.load(Relaxed);
+        if unsafe { CGEventGetTimestamp(event) } < attached_at {
+            return !active;
+        }
+        match kind {
             event::KEY_DOWN | event::KEY_UP => {
                 let code = unsafe { CGEventGetIntegerValueField(event, field::KEY_CODE) } as u16;
                 let down = kind == event::KEY_DOWN;
@@ -503,7 +575,7 @@ impl Tap {
                     let flags = unsafe { CGEventGetFlags(event) };
                     if down && !repeat && modifiers(flags) == self.hotkey.modifiers {
                         self.hotkey_down = true;
-                        (self.events)(TapEvent::Hotkey);
+                        (input.events)(TapEvent::Hotkey);
                         return false;
                     }
                     if self.hotkey_down {
@@ -512,7 +584,7 @@ impl Tap {
                     }
                 }
                 if active {
-                    (self.events)(TapEvent::Key { code, down });
+                    (input.events)(TapEvent::Key { code, down });
                 }
             }
             event::FLAGS_CHANGED if active => {
@@ -520,18 +592,18 @@ impl Tap {
                 let flags = unsafe { CGEventGetFlags(event) };
                 if let Some(bit) = modifier_bit(code) {
                     let down = flags & bit != 0;
-                    (self.events)(TapEvent::Key { code, down });
+                    (input.events)(TapEvent::Key { code, down });
                 } else if code == CAPS_LOCK {
                     // The Mac reports each toggle; a press and release toggles the PC's.
-                    (self.events)(TapEvent::Key { code, down: true });
-                    (self.events)(TapEvent::Key { code, down: false });
+                    (input.events)(TapEvent::Key { code, down: true });
+                    (input.events)(TapEvent::Key { code, down: false });
                 }
             }
             event::LEFT_DOWN | event::RIGHT_DOWN | event::OTHER_DOWN if active => {
-                self.shared.button.store(true, Relaxed);
+                input.button.store(true, Relaxed);
             }
             event::LEFT_UP | event::RIGHT_UP | event::OTHER_UP if active => {
-                self.shared.button.store(false, Relaxed);
+                input.button.store(false, Relaxed);
             }
             event::MOVED | event::LEFT_DRAGGED | event::RIGHT_DRAGGED | event::OTHER_DRAGGED
                 if !active =>
@@ -539,7 +611,7 @@ impl Tap {
                 let at = unsafe { CGEventGetLocation(event) };
                 let dx = unsafe { CGEventGetIntegerValueField(event, field::MOUSE_DELTA_X) };
                 let dy = unsafe { CGEventGetIntegerValueField(event, field::MOUSE_DELTA_Y) };
-                self.check_edges(at, dx as f64, dy as f64);
+                self.check_edges(&input, at, dx as f64, dy as f64);
             }
             _ => {}
         }
@@ -548,8 +620,8 @@ impl Tap {
         !active
     }
 
-    fn check_edges(&mut self, at: CgPoint, dx: f64, dy: f64) {
-        if self.edges.is_empty() || self.shared.switching.load(Relaxed) {
+    fn check_edges(&mut self, input: &TapInput, at: CgPoint, dx: f64, dy: f64) {
+        if self.edges.is_empty() || input.switching.load(Relaxed) {
             return;
         }
         if self
@@ -564,8 +636,8 @@ impl Tap {
                 && let Some(along) = edge::at_edge(&self.displays, at.x, at.y, edge)
                 && let Some(display) = edge::display_at(&self.displays, at.x, at.y)
             {
-                self.shared.switching.store(true, Relaxed);
-                (self.events)(TapEvent::Edge {
+                input.switching.store(true, Relaxed);
+                (input.events)(TapEvent::Edge {
                     edge,
                     along,
                     display,
@@ -591,16 +663,71 @@ extern "C" fn on_event(
     }
 }
 
+/// A mouse event kept in memory for the Mac/PC session loopback tests.
+/// It enters the normal Quartz callback without posting input to the user's desktop.
+#[cfg(feature = "quartz-test-events")]
+pub struct QuartzEdge {
+    event: CgEvent,
+    display: Rect,
+}
+
+#[cfg(feature = "quartz-test-events")]
+impl QuartzEdge {
+    pub fn left(display: Rect) -> Self {
+        unsafe extern "C" {
+            fn CGEventCreateMouseEvent(
+                source: *const c_void,
+                kind: u32,
+                at: CgPoint,
+                button: u32,
+            ) -> CgEvent;
+            fn CGEventSetTimestamp(event: CgEvent, timestamp: u64);
+            fn CGEventSetIntegerValueField(event: CgEvent, field: u32, value: i64);
+        }
+        let at = CgPoint {
+            x: display.x,
+            y: display.y + display.h / 4.0,
+        };
+        let event = unsafe { CGEventCreateMouseEvent(ptr::null(), event::MOVED, at, 0) };
+        assert!(!event.is_null());
+        // Quartz normally stamps a mouse event on delivery to the tap.
+        unsafe {
+            CGEventSetTimestamp(event, uptime_ns());
+            CGEventSetIntegerValueField(event, field::MOUSE_DELTA_X, -1);
+        }
+        Self { event, display }
+    }
+
+    pub fn deliver(&self, shared: Arc<Shared>) {
+        let mut tap = Tap {
+            port: ptr::null_mut(),
+            hotkey: Hotkey::DEFAULT.parse().unwrap(),
+            edges: vec![Edge::Left],
+            shared,
+            hotkey_down: false,
+            displays: vec![self.display],
+            displays_read: Some(Instant::now()),
+        };
+        on_event(
+            ptr::null_mut(),
+            event::MOVED,
+            self.event,
+            (&raw mut tap).cast(),
+        );
+    }
+}
+
+#[cfg(feature = "quartz-test-events")]
+impl Drop for QuartzEdge {
+    fn drop(&mut self) {
+        unsafe { CFRelease(self.event) };
+    }
+}
+
 /// Starts the event tap on a thread of its own, for as long as the process runs. Fails without
 /// Accessibility permission.
-pub fn start_tap(
-    hotkey: Hotkey,
-    edges: Vec<Edge>,
-    shared: Arc<Shared>,
-    events: impl Fn(TapEvent) + Send + 'static,
-) -> Result<(), String> {
+pub fn start_tap(hotkey: Hotkey, edges: Vec<Edge>, shared: Arc<Shared>) -> Result<(), String> {
     let (started, result) = mpsc::channel();
-    let events: Box<dyn Fn(TapEvent) + Send> = Box::new(events);
     thread::Builder::new()
         .name("crossglide-tap".into())
         .spawn(move || {
@@ -609,7 +736,6 @@ pub fn start_tap(
                 hotkey,
                 edges,
                 shared,
-                events,
                 hotkey_down: false,
                 displays: Vec::new(),
                 displays_read: None,
@@ -647,7 +773,9 @@ pub fn start_tap(
                 let _ = started.send(Ok(()));
                 CFRunLoopRun();
                 *shared.port.lock().expect("event tap lock poisoned") = None;
-                ((*tap).events)(TapEvent::CaptureLost);
+                if let Some((input, _)) = shared.input() {
+                    (input.events)(TapEvent::CaptureLost);
+                }
                 CFMachPortInvalidate(port);
                 CFRelease(source);
                 CFRelease(port);
@@ -671,6 +799,31 @@ mod tests {
             let capture = open_capture(|_, _| {}).expect("启动触控板采集");
             assert!(capture.is_running());
         }
+    }
+
+    #[test]
+    fn callbacks_from_before_a_handoff_leave_the_new_tracker_empty() {
+        let (sender, reports) = mpsc::channel();
+        let mut current = CaptureState::new(Box::new(move |contacts, time| {
+            sender.send((contacts, time)).unwrap();
+        }));
+        let touch = Finger {
+            identifier: 42,
+            touching: true,
+            x: 0.5,
+            y: 0.5,
+        };
+        let before = current.started - Duration::from_millis(1);
+        let after = current.started + Duration::from_millis(1);
+        current.frame(before, &[touch], 1);
+        current.frame(after, &[], 2);
+        current.frame(after, &[touch], 3);
+        let (contacts, time) = reports.try_recv().expect("收到新轮首帧");
+        assert_eq!(time, 3);
+        assert_eq!(contacts.len(), 1);
+        assert!(contacts[0].tip);
+        assert_eq!(contacts[0].id, 0);
+        assert!(reports.try_recv().is_err());
     }
 
     #[test]
