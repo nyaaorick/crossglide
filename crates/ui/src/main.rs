@@ -11,8 +11,6 @@ mod driver;
 mod hint;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "macos")]
-use macos::run;
 
 use std::fs::{self, File, TryLockError};
 use std::path::Path;
@@ -43,7 +41,8 @@ const LINE: usize = 90;
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("airplay")) {
+    let command = args.next();
+    if command.as_deref() == Some(std::ffi::OsStr::new("airplay")) {
         if let Err(error) = crossglide_airplay::run_command("crossglide airplay", args) {
             eprintln!("error: {error:#}");
             std::process::exit(1);
@@ -78,7 +77,18 @@ fn main() {
     if let Err(e) = autostart::refresh() {
         warn!("can't update Start at login: {e:#}");
     }
-    run(Agent::new(&dir), dir);
+    #[cfg(target_os = "macos")]
+    macos::run(Agent::new(&dir), dir);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let ready_file = if command.as_deref() == Some(std::ffi::OsStr::new("--preview-ready-file"))
+        {
+            args.next().map(std::path::PathBuf::from)
+        } else {
+            None
+        };
+        run(Agent::new(&dir), dir, ready_file);
+    }
 }
 
 fn lock(dir: &Path) -> Result<Option<File>> {
@@ -421,11 +431,12 @@ enum UiEvent {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn run(mut agent: Agent, dir: std::path::PathBuf) -> ! {
+fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::path::PathBuf>) -> ! {
     use std::time::Instant;
     use tao::event::{Event, StartCause};
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
 
+    let mut ready_since = None;
     let event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let menu_proxy = proxy.clone();
@@ -477,12 +488,34 @@ fn run(mut agent: Agent, dir: std::path::PathBuf) -> ! {
                     *control_flow = ControlFlow::Exit;
                     return;
                 } else {
+                    if menu.id == *tray.audio.id() {
+                        ready_since = None;
+                    }
                     tray.action(&menu, &mut agent, &dir);
                 }
             }
             _ => {}
         }
         agent.check();
+        if let Some(path) = &ready_file {
+            if agent.settings.is_err() || agent.exited.is_some() {
+                *control_flow = ControlFlow::Exit;
+                return;
+            }
+            if agent.status().started {
+                if ready_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(5)
+                {
+                    if let Err(e) = File::create_new(path) {
+                        error!("cannot report preview startup: {e}");
+                        *control_flow = ControlFlow::Exit;
+                        return;
+                    }
+                    ready_file = None;
+                }
+            } else {
+                ready_since = None;
+            }
+        }
         if let Some(tray) = &mut tray {
             tray.show(view(&agent));
         }

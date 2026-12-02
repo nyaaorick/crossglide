@@ -43,3 +43,5 @@ Verification leaves the installed version intact. The trusted platform installer
 ## Repeat the local source checks
 
 From the repository root, run `python3 -B packaging/preview/trust/test_preview_source.py -v` on the Mac. The suite uses a temporary publishing repository, disposable SSH keys and an isolated installed state through the same verification and checkout entry used by the installer. It does not require an owner key or a published preview.
+
+On Windows, use the [Windows personal preview helper](personal-preview-windows.md) to prepare, apply and recover an approved local build.

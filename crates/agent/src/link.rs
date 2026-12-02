@@ -50,6 +50,8 @@ pub struct Settings {
 /// What the rest of the agent sees of the side channel.
 #[derive(Clone, Debug, Default)]
 pub struct Status {
+    /// Initial setup completed and the agent entered its listen or reconnect loop.
+    pub started: bool,
     pub peer: Option<Peer>,
     /// Why the last attempt or connection failed; cleared on connect.
     pub problem: Option<String>,
@@ -170,6 +172,7 @@ async fn listen(
         stop.clone(),
     ));
     let mut backoff = Backoff::default();
+    ctx.status.send_modify(|status| status.started = true);
     loop {
         info!("listening on UDP {addr}");
         loop {
@@ -215,6 +218,7 @@ async fn connect(
 ) -> Result<()> {
     let mut backoff = Backoff::default();
     let mut failures = Failures::default();
+    ctx.status.send_modify(|status| status.started = true);
     loop {
         let started = Instant::now();
         let attempt = tokio::select! {
@@ -715,6 +719,23 @@ mod tests {
 
     fn measured(s: &Status) -> bool {
         s.peer.as_ref().is_some_and(|p| p.clock.is_some())
+    }
+
+    #[tokio::test]
+    async fn startup_readiness_requires_initialized_agent_but_allows_offline_peer() {
+        let [mac, pc] = identities();
+        let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = occupied.local_addr().unwrap().port();
+        let listener = Agent::start(listen(port), &mac, &pc);
+        assert!(listener.task.await.unwrap().is_err());
+        assert!(!listener.status.borrow().started);
+
+        let mut client = Agent::start(connect(port), &pc, &mac);
+        let status = client
+            .wait_for("offline agent startup", |s| s.started)
+            .await;
+        assert!(status.peer.is_none());
+        client.stop().await;
     }
 
     #[tokio::test]
