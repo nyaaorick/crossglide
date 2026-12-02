@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -11,35 +12,40 @@ import tomllib
 from xml.etree import ElementTree
 
 
-def check(base, expected_head):
-    started = time.monotonic()
+def run(*args):
+    result = subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL)
+    if result.returncode:
+        output = (result.stdout + result.stderr).decode(errors="replace").strip()
+        raise ValueError(output or f"{args[0]} failed with exit {result.returncode}")
+    return result.stdout
 
-    def run(*args):
-        remaining = 9.0 - (time.monotonic() - started)
-        if remaining <= 0:
-            raise TimeoutError("The local CI budget expired")
-        result = subprocess.run(args, capture_output=True, timeout=remaining, stdin=subprocess.DEVNULL)
-        if result.returncode:
-            output = (result.stdout + result.stderr).decode(errors="replace").strip()
-            raise ValueError(output or f"{args[0]} failed with exit {result.returncode}")
-        return result.stdout
 
+def check(base, request):
     root = Path(os.fsdecode(run("git", "rev-parse", "--show-toplevel").strip()))
     os.chdir(root)
     head = run("git", "rev-parse", "HEAD").decode().strip()
-    if expected_head and head != expected_head:
-        raise ValueError(f"Expected PR head {expected_head}, found {head}")
-    if run("git", "status", "--porcelain", "--untracked-files=no").strip():
-        raise ValueError("The worktree has tracked changes")
-    base_sha = run("git", "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").decode().strip()
+    if request is not None:
+        if base is not None:
+            raise ValueError("--base cannot override a review request")
+        if request.get("HEAD_SHA") != head:
+            raise ValueError(f"HEAD_SHA must match the checked-out commit {head}")
+        base = "refs/remotes/origin/main"
+    base_sha = run("git", "rev-parse", "--verify", "--end-of-options",
+                   f"{base or 'origin/main'}^{{commit}}").decode().strip()
+    if request is not None and request.get("BASE_SHA") != base_sha:
+        raise ValueError(f"BASE_SHA must match {base} at {base_sha}")
+    if run("git", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"):
+        raise ValueError("The review requires a clean worktree, including untracked files")
     comparison = f"{base_sha}...{head}"
     run("git", "diff", "--check", comparison, "--")
-    changed = run("git", "diff", "--name-only", "-z", "--diff-filter=ACMR", comparison, "--")
+    changed = run("git", "diff", "--name-only", "-z", "--diff-filter=ACMRT", comparison, "--")
     files = [Path(os.fsdecode(name)) for name in changed.split(b"\0") if name]
     regular = [path for path in files if path.is_file() and not path.is_symlink()]
 
     for path in regular:
         if path.suffix == ".toml":
+            if path.stat().st_size > 32 * 1024 * 1024:
+                raise ValueError(f"{path} exceeds the local gate's 32 MiB TOML limit")
             with path.open("rb") as source:
                 tomllib.load(source)
         elif path.suffix == ".py":
@@ -49,7 +55,7 @@ def check(base, expected_head):
 
     rust = [str(path) for path in regular if path.suffix == ".rs"]
     if rust:
-        run("rustfmt", "--edition", "2024", "--check", *rust)
+        run("rustfmt", "--edition", "2024", "--check", "--config", "skip_children=true", "--", *rust)
 
     workflows = [str(path) for path in regular if path.parent == Path(".github/workflows")]
     if workflows:
@@ -65,25 +71,43 @@ def check(base, expected_head):
     if scope_inputs.intersection(files):
         run(sys.executable, ".github/test_ci_scope.py")
 
-    elapsed = time.monotonic() - started
-    if elapsed > 10:
-        raise TimeoutError("The local CI budget expired")
-    print(f"Local CI passed on {head[:12]} for {len(files)} changed files in {elapsed:.2f}s")
+    print(f"Local CI passed on {head[:12]} for {len(files)} changed files")
+
+
+def supervise():
+    # Reserve one second of the launch-to-exit budget for startup and cleanup.
+    deadline = time.monotonic() + 9
+    command = [sys.executable, "-I", __file__, "--worker", *sys.argv[1:]]
+    with subprocess.Popen(command, start_new_session=os.name == "posix") as worker:
+        try:
+            return worker.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            if os.name == "posix":
+                os.killpg(worker.pid, signal.SIGKILL)
+            else:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(worker.pid)], check=False)
+                worker.kill()
+            print("Local CI failed: the local CI budget expired", file=sys.stderr)
+            return 1
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", help="Compare the commit with this branch or commit")
-    args = parser.parse_args()
+    args = parser.parse_args(sys.argv[2:])
     request_dir = os.environ.get("PWF_REVIEW_DIR")
     try:
-        request = json.loads((Path(request_dir) / "request.json").read_text()) if request_dir else {}
-        check(args.base or request.get("BASE_SHA") or "origin/main", request.get("HEAD_SHA"))
-    except (OSError, SyntaxError, ValueError, ElementTree.ParseError, StopIteration, subprocess.SubprocessError) as error:
+        request = None
+        if request_dir is not None:
+            request = json.loads((Path(request_dir) / "request.json").read_text())
+            if not isinstance(request, dict):
+                raise ValueError("Expected a review request object")
+        check(args.base, request)
+    except (OSError, SyntaxError, ValueError, ElementTree.ParseError, StopIteration) as error:
         print(f"Local CI failed: {error}", file=sys.stderr)
         return 1
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main() if sys.argv[1:2] == ["--worker"] else supervise())
