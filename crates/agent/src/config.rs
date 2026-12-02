@@ -32,8 +32,7 @@ pub struct Config {
     pub role: Role,
     #[serde(default = "default_port")]
     pub port: u16,
-    /// The Mac's address, for when it can't be found on the local network; only used when
-    /// connecting.
+    /// Explicit destination for the connecting PC. An empty value enables LAN discovery.
     #[serde(default)]
     pub server: String,
     #[serde(default)]
@@ -158,9 +157,9 @@ role = "{role}"
 # the local network through the next port up.
 port = {DEFAULT_PORT}
 
-# Only used when role = "connect". Leave it empty: the PC finds the Mac on the local
-# network by itself, even after the Mac's IP address changes. Set it to the Mac's IP
-# address or host name only if the PC can't find it (the Mac is on another network).
+# Only used when role = "connect". Leave empty for automatic LAN discovery, or
+# enter the Mac's IP address or host name to connect there on every attempt.
+# For Tailscale, use the paired Mac's Tailscale IPv4 address.
 server = ""
 
 # The other machine's certificate fingerprint: run `just dev fingerprint` on the
