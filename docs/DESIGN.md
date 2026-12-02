@@ -160,6 +160,10 @@ flowchart LR
 
 Mac 进程只安装一次 Quartz 事件监听器。每个连接独占自己的触控板采集句柄。采集停止时，会话先恢复 Mac 输入、撤去提示并通知对端释放，再重新打开设备。如果打开失败，会话每两秒重试。恢复后，下一次推过边缘或按下快捷键会发起新的接管请求。
 
+**Touch takeover rounds.** When both hellos advertise `touch` and `touch-round`, each reliable `TouchEnter` carries a strictly increasing unsigned 64-bit `round`. The Mac starts sending after the PC acknowledges that request. Each version 2 touch datagram appends the same ID in big-endian order after the contacts. Windows checks the active round and wire version before comparing sequence numbers or writing a report. After release, a delayed button-down from the previous capture is discarded even if its sequence number matches the first frame from the replacement.
+
+With a peer that advertises only `touch`, the first takeover uses the original `TouchEnter` and version 1 datagrams. Once that takeover ends, the upgraded endpoint requires a new QUIC connection for another takeover and reports that reconnecting or upgrading both endpoints will restore touch. A new connection isolates legacy datagrams from the previous one. Pairing, audio and other negotiated features continue on the existing connection.
+
 **Edge hint.** While the PC has control, the Mac shows a frosted-glass strip over the edge the pointer left through, on the display it left from; it goes away the moment control returns, by any route (push, hotkey or dropped connection). Entering by the hotkey has no exit edge: the first entry in `edges` stands in for it, and with no `edges` there's no strip. The strip needs the tray app, since only its event loop can own a window; the plain `crossglide-agent` command goes without.
 
 ### Installing the driver from the tray

@@ -16,6 +16,7 @@ use crate::proto::{Request, Response};
 
 /// Listed in the hello by agents that can do touch: the Mac's capture, or the PC's injection.
 pub const FEATURE: &str = "touch";
+pub const ROUND_FEATURE: &str = "touch-round";
 
 /// What the Mac shows while the PC has control: a strip over `edge` of `display`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,20 +110,21 @@ pub async fn serve(
     settings: Option<&TouchSettings>,
     listening: bool,
     requests: mpsc::Receiver<Handled>,
+    rounds: bool,
 ) {
     if listening {
         #[cfg(target_os = "macos")]
         if let Some(settings) = settings {
-            return mac::serve_when_ready(settings, session, requests).await;
+            return mac::serve_when_ready(settings, session, requests, rounds).await;
         }
         let _ = (settings, session);
         return idle(requests, "touch is off on the Mac").await;
     }
     #[cfg(windows)]
-    return pc::serve(session, requests).await;
+    return pc::serve(session, requests, rounds).await;
     #[cfg(not(windows))]
     {
-        let _ = session;
+        let _ = (session, rounds);
         idle(requests, "only a Windows PC can take touch input").await
     }
 }
