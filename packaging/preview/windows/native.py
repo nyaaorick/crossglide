@@ -25,11 +25,11 @@ def _system32():
     return Path(os.environ["SystemRoot"]) / "System32"
 
 
-def _powershell(script):
+def _powershell(script, *, env=None):
     powershell = _system32() / "WindowsPowerShell/v1.0/powershell.exe"
     return subprocess.check_output(
         [powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-         "$ErrorActionPreference = 'Stop'\n" + script])
+         "$ErrorActionPreference = 'Stop'\n" + script], env=env)
 
 
 def _registry_value(key, name):
@@ -68,13 +68,24 @@ def installed_version():
 
 
 def wait_for_exit():
-    # Include every invocation of the installed image (tray, AirPlay, driver).
-    # Poll again after each wait so another instance is observed as well.
+    # An interrupted Python helper can leave its msiexec client alive. Wait
+    # through that transaction before inspecting registration or starting one.
+    packages = Path(__file__).resolve().parent / "packages"
+    env = dict(os.environ, CROSSGLIDE_PREVIEW_CACHE=str(packages))
     _powershell(r"""
         $exe = Join-Path $env:LOCALAPPDATA 'Crossglide\crossglide.exe'
+        $cache = $env:CROSSGLIDE_PREVIEW_CACHE + '\'
+        $filter = "Name='crossglide.exe' OR Name='msiexec.exe'"
         do {
             $busy = $false
-            foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='crossglide.exe'")) {
+            foreach ($p in @(Get-CimInstance Win32_Process -Filter $filter)) {
+                if ($p.Name -eq 'msiexec.exe') {
+                    if ($p.CommandLine -and
+                        $p.CommandLine.IndexOf($cache, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                        $busy = $true
+                    }
+                    continue
+                }
                 if (!$p.ExecutablePath) {
                     throw "Cannot verify the executable path of Crossglide PID $($p.ProcessId)"
                 }
@@ -82,11 +93,12 @@ def wait_for_exit():
             }
             if ($busy) { Start-Sleep -Milliseconds 500 }
         } while ($busy)
-    """)
+    """, env=env)
 
 
 def _msi(operation, msi):
-    subprocess.run([_system32() / "msiexec.exe", operation, msi, "/qn", "/norestart",
+    wait_for_exit()
+    subprocess.run([_system32() / "msiexec.exe", operation, msi.resolve(), "/qn", "/norestart",
                     "MSIRESTARTMANAGERCONTROL=DisableShutdown", "MSIDISABLERMRESTART=1"],
                    check=True)
 
