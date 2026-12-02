@@ -256,6 +256,7 @@ unsafe extern "C" {
     fn CGEventTapEnable(tap: CfMachPort, enable: bool);
     fn CGEventTapIsEnabled(tap: CfMachPort) -> bool;
     fn CGEventCreate(source: *const c_void) -> CgEvent;
+    fn CGEventGetTimestamp(event: CgEvent) -> u64;
     fn CGEventGetLocation(event: CgEvent) -> CgPoint;
     fn CGEventGetFlags(event: CgEvent) -> u64;
     fn CGEventGetIntegerValueField(event: CgEvent, field: u32) -> i64;
@@ -406,7 +407,7 @@ pub enum TapEvent {
 /// State the tap shares with the agent.
 #[derive(Debug, Default)]
 pub struct Shared {
-    input: Mutex<Weak<TapInput>>,
+    input: Mutex<(Weak<TapInput>, u64)>,
     port: Mutex<Option<TapPort>>,
     interruptions: AtomicU64,
 }
@@ -442,11 +443,21 @@ impl TapInput {
 
 impl Shared {
     pub fn attach(&self, input: &Arc<TapInput>) {
-        *self.input.lock().unwrap() = Arc::downgrade(input);
+        // Quartz events carry nanoseconds of system uptime, including the ones
+        // already waiting in the event tap queue while capture was stopped.
+        const CLOCK_UPTIME_RAW: u32 = 8;
+        unsafe extern "C" {
+            fn clock_gettime_nsec_np(clock: u32) -> u64;
+        }
+        let mut current = self.input.lock().unwrap();
+        *current = (Arc::downgrade(input), unsafe {
+            clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        });
     }
 
-    fn input(&self) -> Option<Arc<TapInput>> {
-        self.input.lock().unwrap().upgrade()
+    fn input(&self) -> Option<(Arc<TapInput>, u64)> {
+        let current = self.input.lock().unwrap();
+        Some((current.0.upgrade()?, current.1))
     }
 
     /// 捕获即使已恢复，握手也能识别在确认到达前发生的中断。
@@ -516,17 +527,20 @@ impl Tap {
         ) {
             self.shared.interruptions.fetch_add(1, Relaxed);
             self.hotkey_down = false;
-            if let Some(input) = input {
+            if let Some((input, _)) = input {
                 (input.events)(TapEvent::CaptureLost);
             }
             unsafe { CGEventTapEnable(self.port, true) };
             return true;
         }
-        let Some(input) = input else {
+        let Some((input, attached_at)) = input else {
             self.hotkey_down = false;
             return true;
         };
         let active = input.active.load(Relaxed);
+        if unsafe { CGEventGetTimestamp(event) } < attached_at {
+            return !active;
+        }
         match kind {
             event::KEY_DOWN | event::KEY_UP => {
                 let code = unsafe { CGEventGetIntegerValueField(event, field::KEY_CODE) } as u16;
@@ -625,6 +639,62 @@ extern "C" fn on_event(
     }
 }
 
+/// A mouse event kept in memory for the Mac/PC session loopback tests.
+/// It enters the normal Quartz callback without posting input to the user's desktop.
+#[cfg(feature = "quartz-test-events")]
+pub struct QuartzEdge {
+    event: CgEvent,
+    display: Rect,
+}
+
+#[cfg(feature = "quartz-test-events")]
+impl QuartzEdge {
+    pub fn left(display: Rect) -> Self {
+        unsafe extern "C" {
+            fn CGEventCreateMouseEvent(
+                source: *const c_void,
+                kind: u32,
+                at: CgPoint,
+                button: u32,
+            ) -> CgEvent;
+            fn CGEventSetIntegerValueField(event: CgEvent, field: u32, value: i64);
+        }
+        let at = CgPoint {
+            x: display.x,
+            y: display.y + display.h / 4.0,
+        };
+        let event = unsafe { CGEventCreateMouseEvent(ptr::null(), event::MOVED, at, 0) };
+        assert!(!event.is_null());
+        unsafe { CGEventSetIntegerValueField(event, field::MOUSE_DELTA_X, -1) };
+        Self { event, display }
+    }
+
+    pub fn deliver(&self, shared: Arc<Shared>) {
+        let mut tap = Tap {
+            port: ptr::null_mut(),
+            hotkey: Hotkey::DEFAULT.parse().unwrap(),
+            edges: vec![Edge::Left],
+            shared,
+            hotkey_down: false,
+            displays: vec![self.display],
+            displays_read: Some(Instant::now()),
+        };
+        on_event(
+            ptr::null_mut(),
+            event::MOVED,
+            self.event,
+            (&raw mut tap).cast(),
+        );
+    }
+}
+
+#[cfg(feature = "quartz-test-events")]
+impl Drop for QuartzEdge {
+    fn drop(&mut self) {
+        unsafe { CFRelease(self.event) };
+    }
+}
+
 /// Starts the event tap on a thread of its own, for as long as the process runs. Fails without
 /// Accessibility permission.
 pub fn start_tap(hotkey: Hotkey, edges: Vec<Edge>, shared: Arc<Shared>) -> Result<(), String> {
@@ -674,7 +744,7 @@ pub fn start_tap(hotkey: Hotkey, edges: Vec<Edge>, shared: Arc<Shared>) -> Resul
                 let _ = started.send(Ok(()));
                 CFRunLoopRun();
                 *shared.port.lock().expect("event tap lock poisoned") = None;
-                if let Some(input) = shared.input() {
+                if let Some((input, _)) = shared.input() {
                     (input.events)(TapEvent::CaptureLost);
                 }
                 CFMachPortInvalidate(port);

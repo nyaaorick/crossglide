@@ -644,26 +644,26 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use crossglide_touch::edge::{Edge, Rect};
     use crossglide_touch::frame::{Contact, Frame};
     use crossglide_touch::keymap::{CommandKey, Hotkey};
-    use crossglide_touch::mac::TapEvent;
+    use crossglide_touch::mac::{QuartzEdge, Shared, TapEvent, TapInput};
     use crossglide_touch::report::{self, FEED_REPORT_LEN};
     use quinn::{Connection, Endpoint};
     use tokio::sync::{mpsc, oneshot, watch};
     use tokio::task::JoinHandle;
     use tokio::time::timeout;
 
-    use super::{Capture, LOCAL, Local};
+    use super::{Capture, FrameDestination, LOCAL, Local};
     use crate::clock::SessionClock;
     use crate::config::Role;
     use crate::control::{self, Control, Handled};
     use crate::identity::Identity;
-    use crate::proto::{Request, Response};
+    use crate::proto::{Hello, Request, Response};
     use crate::tls;
     use crate::touch::injection::{
         EdgeReturn, InjectedInput, Injection, InjectionSession, InputOutput,
@@ -681,6 +681,8 @@ mod tests {
     };
 
     struct TestCapture {
+        destination: Mutex<Option<FrameDestination>>,
+        input: Arc<TapInput>,
         tap: mpsc::UnboundedSender<TapEvent>,
         running: AtomicBool,
         available: AtomicBool,
@@ -699,17 +701,27 @@ mod tests {
         fn location(&self) -> Option<Rect> {
             Some(DISPLAY)
         }
-        fn activate(&self, _: &Connection) {
+        fn activate(&self, conn: &Connection, round: Option<u64>) {
+            *self.destination.lock().unwrap() = Some(FrameDestination {
+                conn: conn.clone(),
+                round,
+            });
+            self.input.active.store(true, SeqCst);
             self.active.store(true, SeqCst);
         }
         fn deactivate(&self) {
+            self.input.active.store(false, SeqCst);
+            self.destination.lock().unwrap().take();
             self.active.store(false, SeqCst);
         }
         fn place_pointer(&self, _: Edge, _: f64) {}
-        fn edge_handled(&self) {}
+        fn edge_handled(&self) {
+            self.input.switching.store(false, SeqCst);
+        }
     }
 
     struct TestMac {
+        shared: Arc<Shared>,
         settings: TouchSettings,
         allow_open: Arc<AtomicBool>,
         opened: watch::Receiver<Option<Arc<TestCapture>>>,
@@ -720,6 +732,8 @@ mod tests {
             let (started, opened) = watch::channel(None);
             let allow_open = Arc::new(AtomicBool::new(true));
             let allowed = allow_open.clone();
+            let shared = Arc::new(Shared::default());
+            let tap_shared = shared.clone();
             let local = Arc::new(Local {
                 settings: TouchSettings {
                     edges,
@@ -730,7 +744,14 @@ mod tests {
                     if !allowed.load(SeqCst) {
                         return Err("触控板暂不可用".into());
                     }
+                    let sink = events.clone();
+                    let input = TapInput::new(move |event| {
+                        let _ = sink.send(event);
+                    });
+                    tap_shared.attach(&input);
                     let capture = Arc::new(TestCapture {
+                        input,
+                        destination: Mutex::default(),
                         tap: events,
                         running: AtomicBool::new(true),
                         available: AtomicBool::new(true),
@@ -744,6 +765,7 @@ mod tests {
             let settings = local.settings.clone();
             *LOCAL.lock().unwrap() = Some(local);
             Self {
+                shared,
                 settings,
                 allow_open,
                 opened,
@@ -759,7 +781,7 @@ mod tests {
         mac_requests: mpsc::Receiver<Handled>,
         mac_handler: mpsc::Sender<Handled>,
         mac_control: Control,
-        mac_conn: Connection,
+        rounds: bool,
         tap: mpsc::UnboundedSender<TapEvent>,
         task: JoinHandle<()>,
         capture: Arc<TestCapture>,
@@ -771,6 +793,10 @@ mod tests {
         }
 
         async fn on_mac(mac_input: &mut TestMac) -> Self {
+            Self::with_features(mac_input, true, true).await
+        }
+
+        async fn with_features(mac_input: &mut TestMac, mac_rounds: bool, pc_rounds: bool) -> Self {
             let address = "127.0.0.1:0".parse().unwrap();
             let [mac, pc] = std::array::from_fn(|_| Identity::generate().unwrap());
             let server = Endpoint::server(tls::server_config(&mac).unwrap(), address).unwrap();
@@ -786,11 +812,29 @@ mod tests {
                 tokio::try_join!(async { server.accept().await.unwrap().await }, connect).unwrap();
             assert_eq!(tls::peer_fingerprint(&mac_conn), Some(pc.fingerprint));
             assert_eq!(tls::peer_fingerprint(&pc_conn), Some(mac.fingerprint));
-            let ((mac_stream, _), (pc_stream, _)) = tokio::try_join!(
-                control::open(&mac_conn, Role::Listen),
-                control::open(&pc_conn, Role::Connect),
+            let hello = |rounds| {
+                let mut hello = Hello::ours();
+                if !rounds {
+                    hello.features.retain(|f| f != crate::touch::ROUND_FEATURE);
+                }
+                hello
+            };
+            let mac_hello = hello(mac_rounds);
+            let pc_hello = hello(pc_rounds);
+            let ((mac_stream, remote_pc), (pc_stream, remote_mac)) = tokio::try_join!(
+                control::open_with_hello(&mac_conn, Role::Listen, &mac_hello),
+                control::open_with_hello(&pc_conn, Role::Connect, &pc_hello),
             )
             .unwrap();
+            let has_rounds = |ours: &Hello, peer: &Hello| {
+                ours.shared_features(peer)
+                    .iter()
+                    .any(|f| f == crate::touch::ROUND_FEATURE)
+            };
+            let rounds = has_rounds(&mac_hello, &remote_pc);
+            let receiver_rounds = has_rounds(&pc_hello, &remote_mac);
+            assert_eq!(rounds, mac_rounds && pc_rounds);
+            assert_eq!(receiver_rounds, rounds);
             let (control, mac_requests, mac_io) = control::serve(mac_stream, SessionClock::start());
             let (peer_control, peer_requests, pc_io) =
                 control::serve(pc_stream, SessionClock::start());
@@ -806,7 +850,7 @@ mod tests {
             let settings = mac_input.settings.clone();
             mac_input.opened.borrow_and_update();
             let task = tokio::spawn(async move {
-                crate::touch::serve(session, Some(&settings), true, requests).await;
+                crate::touch::serve(session, Some(&settings), true, requests, rounds).await;
             });
             timeout(Duration::from_secs(5), mac_input.opened.changed())
                 .await
@@ -815,30 +859,47 @@ mod tests {
             let capture = mac_input.opened.borrow_and_update().clone().unwrap();
             let tap = capture.tap.clone();
             Self {
-                pc: InjectionSession::new(TestInjector {
-                    active: false,
-                    input: InjectedInput::new(RecordedOutput::default()),
-                }),
+                pc: InjectionSession::new(
+                    TestInjector {
+                        active: false,
+                        input: InjectedInput::new(RecordedOutput::default()),
+                    },
+                    receiver_rounds,
+                ),
                 conn: pc_conn,
                 control: peer_control,
                 requests: peer_requests,
                 mac_requests,
                 mac_handler,
                 mac_control: control,
-                mac_conn,
+                rounds,
                 tap,
                 task,
                 capture,
             }
         }
 
-        async fn expect(&mut self, request: Request) -> oneshot::Sender<Response> {
+        async fn receive(&mut self, mut request: Request) -> Handled {
             let (received, reply) = timeout(Duration::from_secs(5), self.requests.recv())
                 .await
                 .unwrap_or_else(|_| panic!("等待对端收到 {request:?} 超时"))
                 .unwrap();
+            if let (
+                Request::TouchEnter {
+                    round: expected, ..
+                },
+                Request::TouchEnter { round, .. },
+            ) = (&mut request, &received)
+            {
+                assert_eq!(round.is_some(), self.rounds);
+                *expected = *round;
+            }
             assert_eq!(received, request);
-            reply
+            (received, reply)
+        }
+
+        async fn expect(&mut self, request: Request) -> oneshot::Sender<Response> {
+            self.receive(request).await.1
         }
 
         // 经真实控制流收取返回，由 Mac 会话处理后，把回执留给测试放行。
@@ -858,8 +919,8 @@ mod tests {
         }
 
         async fn handle(&mut self, expected: Request) -> Response {
-            let reply = self.expect(expected.clone()).await;
-            let body = self.pc.request(expected, "回环 Mac");
+            let (request, reply) = self.receive(expected).await;
+            let body = self.pc.request(request, "回环 Mac");
             reply.send(body.clone()).unwrap();
             body
         }
@@ -868,6 +929,7 @@ mod tests {
             let retry = tokio::spawn(request_owner(OwnerTarget::Windows));
             let response = self
                 .handle(Request::TouchEnter {
+                    round: None,
                     entry: None,
                     returns,
                 })
@@ -889,11 +951,12 @@ mod tests {
                 }],
                 ..Default::default()
             };
-            self.mac_conn.send_datagram(frame.encode().into()).unwrap();
-            let packet = self.conn.read_datagram().await.unwrap();
-            let input = &mut self.pc.device.input;
-            input.frame(Frame::decode(&packet).unwrap());
-            assert_eq!(input.output.reports.as_slice(), &[report::touchpad(&frame)]);
+            let packet = self.capture_packet(&self.capture, &frame).await;
+            assert!(self.pc.datagram(&packet));
+            assert_eq!(
+                self.pc.device.input.output.reports.as_slice(),
+                &[report::touchpad(&frame)]
+            );
             self.tap
                 .send(TapEvent::Key {
                     code: 0,
@@ -911,6 +974,29 @@ mod tests {
             assert!(self.pc.device.active);
             assert_eq!(self.pc.device.input.output.keys, [(0x1e, true)]);
             frame
+        }
+
+        async fn capture_packet(&self, capture: &TestCapture, frame: &Frame) -> Vec<u8> {
+            capture
+                .destination
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .send(frame.clone());
+            timeout(Duration::from_secs(2), self.conn.read_datagram())
+                .await
+                .unwrap()
+                .unwrap()
+                .to_vec()
+        }
+
+        async fn check_late_press(&mut self, capture: &TestCapture, old: &[u8], new: &Frame) {
+            let first = self.capture_packet(capture, new).await;
+            assert!(!self.pc.datagram(old));
+            assert!(self.pc.device.input.output.reports.is_empty());
+            assert!(self.pc.datagram(&first));
+            assert_eq!(self.pc.device.input.output.reports, [report::touchpad(new)]);
         }
 
         fn assert_released(&mut self, frame: Frame) {
@@ -987,6 +1073,7 @@ mod tests {
 
         async fn enter(&mut self) -> oneshot::Sender<Response> {
             self.expect(Request::TouchEnter {
+                round: None,
                 entry: None,
                 returns: vec![],
             })
@@ -1033,6 +1120,12 @@ mod tests {
     }
 
     impl Injection for TestInjector {
+        type Output = RecordedOutput;
+
+        fn input(&mut self) -> &mut InjectedInput<Self::Output> {
+            &mut self.input
+        }
+
         fn enter(&mut self, _: Option<(Edge, f64)>, _: Vec<Edge>) -> Response {
             self.active = true;
             Response::Ok
@@ -1086,6 +1179,7 @@ mod tests {
             display: DISPLAY,
         };
         let enter = Request::TouchEnter {
+            round: None,
             entry: Some((Edge::Right, 0.25)),
             returns: vec![Edge::Right],
         };
@@ -1103,11 +1197,12 @@ mod tests {
         assert_eq!(*hint.borrow(), strip);
 
         let pressed = peer.press_input(1).await;
+        let old_packet = peer.capture_packet(&peer.capture, &pressed).await;
         mac.allow_open.store(false, SeqCst);
         peer.capture.running.store(false, SeqCst);
         assert_eq!(peer.handle(Request::TouchLeave).await, Response::Ok);
         wait_owner(&mut owner, InputOwner::Mac).await;
-        peer.assert_released(pressed);
+        peer.assert_released(pressed.clone());
         assert!(!peer.capture.active.load(SeqCst));
         assert_eq!(*hint.borrow(), None);
         assert!(request_owner(OwnerTarget::Windows).await.is_err());
@@ -1125,6 +1220,7 @@ mod tests {
         assert_eq!(answer.await.unwrap(), Response::Ok);
 
         // 原连接内重试，旧句柄保持停止，新句柄必须等到新的确认才能接管。
+        let queued_edge = QuartzEdge::left(DISPLAY);
         mac.allow_open.store(true, SeqCst);
         timeout(Duration::from_secs(5), mac.opened.changed())
             .await
@@ -1133,22 +1229,42 @@ mod tests {
         let replacement = mac.opened.borrow_and_update().clone().unwrap();
         // 旧回调在设置 switching 后暂停，等新句柄就绪才继续投递。
         assert!(peer.tap.send(push).is_err());
+        queued_edge.deliver(mac.shared.clone());
+        assert!(!replacement.input.switching.load(SeqCst));
         assert_eq!(*owner.borrow(), InputOwner::Mac);
         assert_eq!(*hint.borrow(), None);
-        replacement.tap.send(push).unwrap();
-        let reply = peer.expect(enter).await;
+        QuartzEdge::left(DISPLAY).deliver(mac.shared.clone());
+        let (request, reply) = peer.receive(enter).await;
         assert_eq!(*owner.borrow(), InputOwner::Mac);
         assert!(!replacement.active.load(SeqCst));
-        reply.send(Response::Ok).unwrap();
+        let response = peer.pc.request(request, "回环 Mac");
+        assert_eq!(response, Response::Ok);
+        reply.send(response).unwrap();
         wait_owner(&mut owner, windows).await;
         assert!(replacement.active.load(SeqCst));
         assert!(!peer.capture.active.load(SeqCst));
         assert_eq!(*hint.borrow(), strip);
 
+        let new_frame = Frame {
+            contacts: vec![Contact {
+                id: 2,
+                tip: true,
+                ..Default::default()
+            }],
+            ..pressed.clone()
+        };
+        peer.check_late_press(&replacement, &old_packet, &new_frame)
+            .await;
+        let second_packet = peer.capture_packet(&replacement, &new_frame).await;
+
         // 再次停止后，通过同一份 Local 缓存重连并使用原有快捷键。
         mac.allow_open.store(false, SeqCst);
         replacement.running.store(false, SeqCst);
-        peer.leave().await;
+        assert_eq!(peer.handle(Request::TouchLeave).await, Response::Ok);
+        assert_eq!(
+            peer.pc.device.input.output.reports.last(),
+            Some(&report::touchpad(&new_frame.lifted()))
+        );
         wait_owner(&mut owner, InputOwner::Mac).await;
         assert_eq!(*hint.borrow(), None);
         peer.conn.close(0u32.into(), b"disconnect");
@@ -1156,20 +1272,113 @@ mod tests {
         mac.allow_open.store(true, SeqCst);
         let mut next = Peer::on_mac(&mut mac).await;
         next.tap.send(TapEvent::Hotkey).unwrap();
-        let reply = next
-            .expect(Request::TouchEnter {
+        let (request, reply) = next
+            .receive(Request::TouchEnter {
+                round: None,
                 entry: None,
                 returns: vec![Edge::Right],
             })
             .await;
         assert_eq!(*owner.borrow(), InputOwner::Mac);
-        reply.send(Response::Ok).unwrap();
+        let response = next.pc.request(request, "回环 Mac");
+        assert_eq!(response, Response::Ok);
+        reply.send(response).unwrap();
         wait_owner(&mut owner, windows).await;
         assert!(next.capture.active.load(SeqCst));
         assert!(!replacement.active.load(SeqCst));
         assert_eq!(*hint.borrow(), strip);
+        let capture = next.capture.clone();
+        next.check_late_press(&capture, &second_packet, &pressed)
+            .await;
         next.conn.close(0u32.into(), b"disconnect");
         next.task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_touch_recovers_only_on_a_new_connection() {
+        let _exclusive = SESSION_TEST.lock().await;
+        let hint = hints();
+        let mut owner = subscribe_owner();
+        for (mac_rounds, pc_rounds) in [(true, false), (false, true)] {
+            let mut mac = TestMac::new(vec![Edge::Left]);
+            let mut peer = Peer::with_features(&mut mac, mac_rounds, pc_rounds).await;
+            let enter = Request::TouchEnter {
+                entry: None,
+                returns: vec![Edge::Right],
+                round: None,
+            };
+            let windows = InputOwner::Windows {
+                edge: Some(Edge::Left),
+                display: DISPLAY,
+            };
+            peer.tap.send(TapEvent::Hotkey).unwrap();
+            assert_eq!(peer.handle(enter.clone()).await, Response::Ok);
+            wait_owner(&mut owner, windows).await;
+            let pressed = peer.press_input(1).await;
+            let late = peer.capture_packet(&peer.capture, &pressed).await;
+            peer.capture.running.store(false, SeqCst);
+            assert_eq!(peer.handle(Request::TouchLeave).await, Response::Ok);
+            wait_owner(&mut owner, InputOwner::Mac).await;
+            peer.assert_released(pressed);
+            assert_eq!(*hint.borrow(), None);
+
+            if mac_rounds {
+                // 新 Mac 在重建后仍拒绝本连接的第二轮，也不会向旧 PC 发送接管。
+                timeout(Duration::from_secs(5), mac.opened.changed())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let error = request_owner(OwnerTarget::Windows)
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains("reconnect") && error.contains("upgrade"),
+                    "{error}"
+                );
+                assert!(matches!(
+                    peer.requests.try_recv(),
+                    Err(mpsc::error::TryRecvError::Empty)
+                ));
+            } else {
+                // 旧 Mac 会再发送无轮次的接管。新 PC 必须在生产控制处理路径拒绝。
+                let control = peer.mac_control.clone();
+                let old_enter = enter.clone();
+                let attempt =
+                    tokio::spawn(async move { control.request(old_enter).await.unwrap().body });
+                let response = peer.handle(enter.clone()).await;
+                let Response::Error { message } = &response else {
+                    panic!("旧连接不能再次接管");
+                };
+                assert!(
+                    message.contains("reconnect") && message.contains("upgrade"),
+                    "{message}"
+                );
+                assert_eq!(attempt.await.unwrap(), response);
+            }
+            assert!(!peer.pc.datagram(&late));
+            assert!(peer.pc.device.input.output.reports.is_empty());
+            assert_eq!(*owner.borrow(), InputOwner::Mac);
+            assert_eq!(*hint.borrow(), None);
+            assert!(matches!(
+                peer.mac_control
+                    .request(Request::Time { t1: 0 })
+                    .await
+                    .unwrap()
+                    .body,
+                Response::Time { .. }
+            ));
+            peer.conn.close(0u32.into(), b"reconnect");
+            peer.task.await.unwrap();
+
+            let mut next = Peer::with_features(&mut mac, mac_rounds, pc_rounds).await;
+            next.tap.send(TapEvent::Hotkey).unwrap();
+            assert_eq!(next.handle(enter).await, Response::Ok);
+            wait_owner(&mut owner, windows).await;
+            next.press_input(2).await;
+            next.conn.close(0u32.into(), b"disconnect");
+            next.task.await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -1261,6 +1470,7 @@ mod tests {
                 })
                 .unwrap();
             let edge_enter = Request::TouchEnter {
+                round: None,
                 entry: Some((Edge::Right, 0.25)),
                 returns: vec![Edge::Right],
             };
@@ -1366,6 +1576,7 @@ mod tests {
                 let enter = tokio::spawn(request_owner(OwnerTarget::Windows));
                 assert_eq!(
                     peer.handle(Request::TouchEnter {
+                        round: None,
                         entry: None,
                         returns: vec![Edge::Right],
                     })
