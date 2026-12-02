@@ -1,4 +1,3 @@
-// GitHub Actions scope control for #29.
 //! Touch over the side channel: while the PC has control, the Mac's trackpad contacts go to the
 //! PC as QUIC datagrams and drive its virtual precision touchpad, and the Mac's keys go over the
 //! control stream. The Mac decides who has control: pushing the pointer through one of its
