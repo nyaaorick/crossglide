@@ -30,6 +30,7 @@ class ProjectDocsTests(unittest.TestCase):
 
     def test_lint_rejects_stale_documents(self):
         actions = "https://github.com/nyaaorick/crossglide/actions/workflows/ci.yml"
+        retired_badge = f"[![CI]({actions}/badge.svg)]({actions})"
         with (self.copy / "Cargo.toml").open("rb") as source:
             license_id = tomllib.load(source)["workspace"]["package"]["license"]
         image_id = license_id.replace("-", "--")
@@ -47,7 +48,8 @@ class ProjectDocsTests(unittest.TestCase):
             (README, license_link, f"[{license_id}](README.md)", "README.md: License section link"),
             (AIRPLAY, f"Crossglide (`{license_id}`)", "Crossglide (`GPL-2.0-only`)",
              "docs/airplay.md: Crossglide row license"),
-            (README, merge_badge, f"[![CI]({actions}/badge.svg)]({actions})",
+            (README, merge_badge, retired_badge, "README.md: merge-check badge"),
+            (README, merge_badge, f"<!--\n{merge_badge}\n-->\n{retired_badge}",
              "README.md: merge-check badge"),
             (README, GUIDE + "#", "README.md#", "README.md: merge-check badge destination"),
             (README, "#before-you-open-a-pull-request", "#missing-heading",
@@ -55,6 +57,8 @@ class ProjectDocsTests(unittest.TestCase):
             (README, "#before-you-open-a-pull-request", "#contributing-to-crossglide",
              "README.md: merge-check badge"),
             (GUIDE, "## Before you open a pull request", "## Pull requests",
+             "README.md: merge-check badge heading"),
+            (GUIDE, "## Before you open a pull request", "<!--\n## Before you open a pull request\n-->",
              "README.md: merge-check badge heading"),
             (GUIDE, "`python3 scripts/local-ci.py --base origin/main`", "`just test`",
              "README.md: merge-check badge"),

@@ -11,6 +11,12 @@ GUIDE = "docs/CONTRIBUTING.md"
 GATE = "python3 scripts/local-ci.py --base origin/main"
 
 
+def read_markdown(path):
+    """Exclude HTML comments from the published fields we inspect."""
+    source = Path(path).read_text(encoding="utf-8")
+    return re.sub(r"<!--.*?(?:-->|\Z)", "", source, flags=re.DOTALL)
+
+
 def sections(markdown):
     """Pair each heading with the instructions immediately beneath it."""
     parts = re.split(r"^#{1,6} +(.+?) *$", markdown, flags=re.MULTILINE)
@@ -32,7 +38,7 @@ def check():
         yield f"Cargo.toml: workspace.package.license: {error}"
         return
 
-    readme = Path("README.md").read_text(encoding="utf-8")
+    readme = read_markdown("README.md")
     badges = BADGE.findall(readme)
     licenses = [badge for badge in badges if badge[0].startswith("License:")]
     if len(licenses) != 1:
@@ -54,7 +60,7 @@ def check():
     if link and not local_file(link[2], "LICENSE"):
         yield "README.md: License section link: expected LICENSE"
 
-    airplay = Path("docs/airplay.md").read_text(encoding="utf-8")
+    airplay = read_markdown("docs/airplay.md")
     cells = re.findall(r"^\|[ \t]*(Crossglide\b[^|\n]*)\|", airplay, re.MULTILINE)
     if [cell.strip() for cell in cells] != [f"Crossglide (`{license_id}`)"]:
         yield f"docs/airplay.md: Crossglide row license: expected {license_id}"
@@ -67,7 +73,7 @@ def check():
     if not local_file(path, GUIDE):
         yield f"README.md: merge-check badge destination: expected {GUIDE}"
         return
-    for heading, text in sections(Path(path).read_text(encoding="utf-8")):
+    for heading, text in sections(read_markdown(path)):
         slug = re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-")
         if slug == anchor:
             if f"`{GATE}`" not in text and GATE not in text.splitlines():
