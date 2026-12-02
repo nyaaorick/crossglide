@@ -4,10 +4,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossglide_touch::edge::{Edge, Rect, ReturnDetector};
-use crossglide_touch::frame::{self, Frame};
 use crossglide_touch::report::FEED_REPORT_LEN;
 use crossglide_touch::win::{self, Keyboard, Touchpad};
 use tokio::sync::mpsc;
+use tokio_util::bytes::Bytes;
 use tracing::{info, warn};
 
 use super::Session;
@@ -31,12 +31,12 @@ pub fn injection_active() -> bool {
 }
 
 enum Input {
-    Frame(Frame),
+    Datagram(Bytes),
     Request(Handled),
 }
 
 /// Runs touch for one connection until its control stream closes.
-pub async fn serve(session: Session, mut requests: mpsc::Receiver<Handled>) {
+pub async fn serve(session: Session, mut requests: mpsc::Receiver<Handled>, rounds: bool) {
     let touchpad = match Touchpad::open() {
         Ok(touchpad) => Some(touchpad),
         Err(e) => {
@@ -49,26 +49,16 @@ pub async fn serve(session: Session, mut requests: mpsc::Receiver<Handled>) {
     let peer = session.peer.clone();
     thread::Builder::new()
         .name("crossglide-touch".into())
-        .spawn(move || inject(touchpad, received, returns, &peer))
+        .spawn(move || inject(touchpad, received, returns, &peer, rounds))
         .expect("can start a thread");
 
     let _reader = AbortOnDrop(tokio::spawn({
         let conn = session.conn.clone();
         let inputs = inputs.clone();
         async move {
-            let mut refused = false;
             while let Ok(datagram) = conn.read_datagram().await {
-                match Frame::decode(&datagram) {
-                    Ok(frame) => {
-                        if inputs.send(Input::Frame(frame)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) if !refused => {
-                        warn!("touch: dropping datagrams from the Mac: {e}");
-                        refused = true;
-                    }
-                    Err(_) => {}
+                if inputs.send(Input::Datagram(datagram)).is_err() {
+                    break;
                 }
             }
         }
@@ -97,13 +87,25 @@ fn inject(
     inputs: std_mpsc::Receiver<Input>,
     returns: mpsc::UnboundedSender<EdgeReturn>,
     peer: &str,
+    rounds: bool,
 ) {
     win::per_monitor_dpi();
-    let mut session = InjectionSession::new(Injector::new(touchpad));
+    let mut session = InjectionSession::new(Injector::new(touchpad), rounds);
+    let mut lift_at = Instant::now() + STALE;
     loop {
-        match inputs.recv_timeout(STALE) {
-            Ok(Input::Frame(frame)) => {
-                if let Some((edge, along)) = session.device.frame(frame) {
+        // 只有通过轮次和序号校验的帧才延长触点的有效期。
+        let now = Instant::now();
+        if now >= lift_at {
+            session.device.input.lift();
+            lift_at = now + STALE;
+        }
+        match inputs.recv_timeout(lift_at - now) {
+            Ok(Input::Datagram(packet)) => {
+                if !session.datagram(&packet) {
+                    continue;
+                }
+                lift_at = Instant::now() + STALE;
+                if let Some((edge, along)) = session.device.detect_return() {
                     let back = session.edge_return(edge, along);
                     info!("touch: pushed through the {edge:?} edge; control is back on {peer}");
                     let _ = returns.send(back);
@@ -113,7 +115,7 @@ fn inject(
                 let response = session.request(request, peer);
                 let _ = reply.send(response);
             }
-            Err(std_mpsc::RecvTimeoutError::Timeout) => session.device.input.lift(),
+            Err(std_mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
@@ -129,7 +131,6 @@ struct Injector {
     input: InjectedInput<WindowsOutput>,
     active: bool,
     detector: ReturnDetector,
-    last_seq: Option<u16>,
     displays: Vec<Rect>,
     displays_read: Option<Instant>,
     key_failed: bool,
@@ -151,7 +152,6 @@ impl Injector {
             }),
             active: false,
             detector: ReturnDetector::default(),
-            last_seq: None,
             displays: Vec::new(),
             displays_read: None,
             key_failed: false,
@@ -169,24 +169,14 @@ impl Injector {
         }
         self.active = true;
         self.detector = ReturnDetector::new(returns);
-        self.last_seq = None;
         if let Some((edge, along)) = entry {
             win::place_pointer(edge, along);
         }
         Response::Ok
     }
 
-    /// Writes one frame; returns the edge and position if it pushed the pointer back to
-    /// the Mac.
-    fn frame(&mut self, frame: Frame) -> Option<(Edge, f64)> {
-        let late = self
-            .last_seq
-            .is_some_and(|last| !frame::is_newer(frame.seq, last));
-        if !self.active || late {
-            return None;
-        }
-        self.last_seq = Some(frame.seq);
-        let frame = self.input.frame(frame);
+    fn detect_return(&mut self) -> Option<(Edge, f64)> {
+        let frame = self.input.last.as_ref()?;
         if self
             .displays_read
             .is_none_or(|read| read.elapsed() > DISPLAYS_FOR)
@@ -221,6 +211,12 @@ impl InputOutput for WindowsOutput {
 }
 
 impl Injection for Injector {
+    type Output = WindowsOutput;
+
+    fn input(&mut self) -> &mut InjectedInput<Self::Output> {
+        &mut self.input
+    }
+
     fn enter(&mut self, entry: Option<(Edge, f64)>, returns: Vec<Edge>) -> Response {
         if self.input.output.touchpad.is_none() {
             return Response::Error {
@@ -261,6 +257,7 @@ impl Injection for Injector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossglide_touch::frame::{self, Frame};
 
     #[test]
     fn activity_tracks_the_injector_until_return_or_disconnect() {
@@ -282,7 +279,7 @@ mod tests {
             }],
             ..Default::default()
         });
-        let mut first = InjectionSession::new(first);
+        let mut first = InjectionSession::new(first, true);
         let _queued = first.edge_return(Edge::Right, 0.5);
         assert!(first.device.input.last.is_none());
         assert!(!injection_active());
