@@ -1,8 +1,11 @@
 import runpy
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
-select_jobs = runpy.run_path(Path(__file__).with_name("ci-scope.py"))["select"]
+scope = runpy.run_path(Path(__file__).with_name("ci-scope.py"))
+select_jobs = scope["select"]
 MAC = "macos-latest"
 WINDOWS = "windows-latest"
 
@@ -67,6 +70,44 @@ class ScopeTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(select([path]), [job(MAC, *crates, audit=path == "Cargo.toml"),
                                                   job(WINDOWS, *crates)])
+
+
+class PackageScopeTests(unittest.TestCase):
+    def test_target_build_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, head = (Path(directory) / name for name in ("base", "head"))
+            for checkout in (base, head):
+                checkout.mkdir()
+                (checkout / "Cargo.toml").write_text(
+                    '[workspace]\nmembers = ["app", "middle", "leaf", "other"]\nresolver = "2"\n'
+                    '[workspace.dependencies]\nleaf = {path = "leaf"}')
+                for name, dep in (("app", "middle"), ("middle", "leaf"),
+                                  ("leaf", None), ("other", None)):
+                    crate = checkout / name
+                    (crate / "src").mkdir(parents=True)
+                    (crate / "src/lib.rs").touch()
+                    manifest = f'[package]\nname = "{name}"\nversion = "0.1.0"\n[features]\nextra = []\n'
+                    if dep == "leaf":
+                        manifest += "[dependencies]\nleaf.workspace = true"
+                    elif dep:
+                        manifest += f'[dependencies]\n{dep} = {{path = "../{dep}"}}'
+                    (crate / "Cargo.toml").write_text(manifest)
+                subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=checkout, check=True)
+
+            def changed(*paths):
+                return scope["package_changed"](paths, base, head, "x86_64-pc-windows-msvc",
+                                                ["app"], ["packaging/windows"])
+
+            self.assertFalse(changed("Cargo.lock", "other/src/lib.rs", "app/README.md"))
+            self.assertTrue(changed(".cargo/config.toml"))
+            self.assertTrue(changed("leaf/src/lib.rs"))
+            (head / "leaf/build.rs").touch()
+            self.assertTrue(changed("leaf/build.rs"))
+            (head / "leaf/build.rs").unlink()
+            manifest = head / "Cargo.toml"
+            manifest.write_text(manifest.read_text().replace('path = "leaf"',
+                                                             'path = "leaf", features = ["extra"]'))
+            self.assertTrue(changed("Cargo.toml"))
 
 
 if __name__ == "__main__":

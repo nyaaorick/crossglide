@@ -101,7 +101,10 @@ try {
     } '安装版未与配对端完成握手'
     foreach ($enabled in @($true, $false)) {
         python packaging/windows/toggle-login.py $tray.Id
-        if ($LASTEXITCODE) { throw '操作安装版托盘菜单失败' }
+        if ($LASTEXITCODE) {
+            Get-Content $log -Tail 80 -ErrorAction SilentlyContinue
+            throw "进程 $($tray.Id) 切换登录启动至 $enabled 失败"
+        }
         Wait-For {
             if ($enabled) { (LoginCommand) -ceq "`"$exe`"" }
             else { $null -eq (LoginCommand) }
