@@ -26,15 +26,18 @@ const NO_PERMISSION: &str = "the Mac needs Accessibility permission for the trac
     on crossglide (when it starts at login) or Terminal (when it's started from a terminal). \
     Touch starts by itself once it's allowed";
 
-/// 事件监听和事件队列由整个进程共用，采集设备由消费队列的会话独占。
+type EventSender = mpsc::UnboundedSender<TapEvent>;
+type OpenCapture = dyn Fn(EventSender) -> Result<Box<dyn Capture>, String> + Send + Sync;
+
+/// 事件监听由整个进程共用，每次打开采集设备时分配独立的事件队列。
 pub struct Local {
     settings: TouchSettings,
-    events: tokio::sync::Mutex<mpsc::UnboundedReceiver<TapEvent>>,
-    open_capture: Box<dyn Fn() -> Result<Box<dyn Capture>, String> + Send + Sync>,
+    open_capture: Box<OpenCapture>,
 }
 
 struct MacCapture {
     capture: mac::Capture,
+    input: Arc<mac::TapInput>,
     shared: Arc<Shared>,
     conn: Arc<Mutex<Option<Connection>>>,
 }
@@ -62,15 +65,7 @@ impl Local {
         }
         let shared = Arc::new(Shared::default());
         let seq = Arc::new(AtomicU16::new(0));
-        let (events, receiver) = mpsc::unbounded_channel();
-        mac::start_tap(
-            settings.hotkey,
-            settings.edges.clone(),
-            shared.clone(),
-            move |event| {
-                let _ = events.send(event);
-            },
-        )?;
+        mac::start_tap(settings.hotkey, settings.edges.clone(), shared.clone())?;
         info!(
             "touch: push the pointer through the {} side of the screen, or press the \
              hotkey, to control the PC",
@@ -78,28 +73,34 @@ impl Local {
         );
         Ok(Self {
             settings,
-            open_capture: Box::new(move || {
-                Ok(Box::new(MacCapture::open(shared.clone(), seq.clone())?))
+            open_capture: Box::new(move |events| {
+                Ok(Box::new(MacCapture::open(
+                    shared.clone(),
+                    seq.clone(),
+                    events,
+                )?))
             }),
-            events: tokio::sync::Mutex::new(receiver),
         })
     }
 }
 
 impl MacCapture {
-    fn open(shared: Arc<Shared>, seq: Arc<AtomicU16>) -> Result<Self, String> {
+    fn open(shared: Arc<Shared>, seq: Arc<AtomicU16>, events: EventSender) -> Result<Self, String> {
         let conn: Arc<Mutex<Option<Connection>>> = Arc::default();
+        let input = mac::TapInput::new(move |event| {
+            let _ = events.send(event);
+        });
         let capture = mac::open_capture({
-            let shared = shared.clone();
+            let input = input.clone();
             let conn = conn.clone();
             move |contacts, time| {
-                if !shared.active.load(Relaxed) {
+                if !input.active.load(Relaxed) {
                     return;
                 }
                 let frame = Frame {
                     seq: seq.fetch_add(1, Relaxed).wrapping_add(1),
                     time,
-                    button: shared.button.load(Relaxed),
+                    button: input.button.load(Relaxed),
                     contacts,
                 };
                 // Straight from the trackpad's thread to the network: no queue to wait in.
@@ -110,7 +111,9 @@ impl MacCapture {
                 }
             }
         })?;
+        shared.attach(&input);
         Ok(Self {
+            input,
             capture,
             shared,
             conn,
@@ -149,14 +152,14 @@ impl Capture for MacCapture {
 
     fn activate(&self, conn: &Connection) {
         *self.conn.lock().unwrap() = Some(conn.clone());
-        self.shared.button.store(false, Relaxed);
-        self.shared.active.store(true, Relaxed);
+        self.input.button.store(false, Relaxed);
+        self.input.active.store(true, Relaxed);
         mac::freeze_pointer(true);
     }
 
     fn deactivate(&self) {
-        self.shared.active.store(false, Relaxed);
-        self.shared.button.store(false, Relaxed);
+        self.input.active.store(false, Relaxed);
+        self.input.button.store(false, Relaxed);
         mac::freeze_pointer(false);
         *self.conn.lock().unwrap() = None;
     }
@@ -166,7 +169,7 @@ impl Capture for MacCapture {
     }
 
     fn edge_handled(&self) {
-        self.shared.switching.store(false, Relaxed);
+        self.input.switching.store(false, Relaxed);
     }
 }
 
@@ -276,12 +279,10 @@ pub async fn serve_when_ready(
         }
     };
     let _exclusive = CAPTURE_IN_USE.lock().await;
-    let mut events = local.events.lock().await;
     while !registration.route.replaced.is_cancelled() && session.conn.close_reason().is_none() {
-        match (local.open_capture)() {
+        let (sender, mut events) = mpsc::unbounded_channel();
+        match (local.open_capture)(sender) {
             Ok(capture) => {
-                while events.try_recv().is_ok() {}
-                capture.edge_handled();
                 if run(
                     &*capture,
                     &local.settings,
@@ -628,6 +629,7 @@ mod tests {
     };
 
     struct TestCapture {
+        tap: mpsc::UnboundedSender<TapEvent>,
         running: AtomicBool,
         available: AtomicBool,
         interruptions: AtomicU64,
@@ -657,14 +659,12 @@ mod tests {
 
     struct TestMac {
         settings: TouchSettings,
-        tap: mpsc::UnboundedSender<TapEvent>,
         allow_open: Arc<AtomicBool>,
         opened: watch::Receiver<Option<Arc<TestCapture>>>,
     }
 
     impl TestMac {
         fn new(edges: Vec<Edge>) -> Self {
-            let (tap, events) = mpsc::unbounded_channel();
             let (started, opened) = watch::channel(None);
             let allow_open = Arc::new(AtomicBool::new(true));
             let allowed = allow_open.clone();
@@ -674,12 +674,12 @@ mod tests {
                     hotkey: Hotkey::DEFAULT.parse().unwrap(),
                     command: CommandKey::Win,
                 },
-                events: tokio::sync::Mutex::new(events),
-                open_capture: Box::new(move || {
+                open_capture: Box::new(move |events| {
                     if !allowed.load(SeqCst) {
                         return Err("触控板暂不可用".into());
                     }
                     let capture = Arc::new(TestCapture {
+                        tap: events,
                         running: AtomicBool::new(true),
                         available: AtomicBool::new(true),
                         interruptions: AtomicU64::new(0),
@@ -693,7 +693,6 @@ mod tests {
             *LOCAL.lock().unwrap() = Some(local);
             Self {
                 settings,
-                tap,
                 allow_open,
                 opened,
             }
@@ -762,7 +761,7 @@ mod tests {
                 .expect("会话应打开采集设备")
                 .unwrap();
             let capture = mac_input.opened.borrow_and_update().clone().unwrap();
-            let tap = mac_input.tap.clone();
+            let tap = capture.tap.clone();
             Self {
                 pc: InjectionSession::new(TestInjector {
                     active: false,
@@ -1080,7 +1079,11 @@ mod tests {
             .expect("旧句柄停止后应重新打开设备")
             .unwrap();
         let replacement = mac.opened.borrow_and_update().clone().unwrap();
-        peer.tap.send(push).unwrap();
+        // 旧回调在设置 switching 后暂停，等新句柄就绪才继续投递。
+        assert!(peer.tap.send(push).is_err());
+        assert_eq!(*owner.borrow(), InputOwner::Mac);
+        assert_eq!(*hint.borrow(), None);
+        replacement.tap.send(push).unwrap();
         let reply = peer.expect(enter).await;
         assert_eq!(*owner.borrow(), InputOwner::Mac);
         assert!(!replacement.active.load(SeqCst));
@@ -1100,7 +1103,7 @@ mod tests {
         peer.task.await.unwrap();
         mac.allow_open.store(true, SeqCst);
         let mut next = Peer::on_mac(&mut mac).await;
-        mac.tap.send(TapEvent::Hotkey).unwrap();
+        next.tap.send(TapEvent::Hotkey).unwrap();
         let reply = next
             .expect(Request::TouchEnter {
                 entry: None,

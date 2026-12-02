@@ -9,7 +9,7 @@
 use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -406,6 +406,14 @@ pub enum TapEvent {
 /// State the tap shares with the agent.
 #[derive(Debug, Default)]
 pub struct Shared {
+    input: Mutex<Weak<TapInput>>,
+    port: Mutex<Option<TapPort>>,
+    interruptions: AtomicU64,
+}
+
+/// 每次打开采集设备时创建。回调从入口到投递都使用同一份状态。
+pub struct TapInput {
+    events: Box<dyn Fn(TapEvent) + Send + Sync>,
     /// The PC has control: swallow the Mac's input.
     pub active: AtomicBool,
     /// The trackpad (or a mouse button) is pressed, while the PC has control.
@@ -413,8 +421,6 @@ pub struct Shared {
     /// An edge push was reported and the agent hasn't dealt with it yet; set by the tap,
     /// cleared by the agent.
     pub switching: AtomicBool,
-    port: Mutex<Option<TapPort>>,
-    interruptions: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -423,7 +429,26 @@ struct TapPort(CfMachPort);
 // SAFETY: Quartz 允许跨线程查询事件监听端口。Shared 的锁保护查询期间的引用。
 unsafe impl Send for TapPort {}
 
+impl TapInput {
+    pub fn new(events: impl Fn(TapEvent) + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            events: Box::new(events),
+            active: AtomicBool::new(false),
+            button: AtomicBool::new(false),
+            switching: AtomicBool::new(false),
+        })
+    }
+}
+
 impl Shared {
+    pub fn attach(&self, input: &Arc<TapInput>) {
+        *self.input.lock().unwrap() = Arc::downgrade(input);
+    }
+
+    fn input(&self) -> Option<Arc<TapInput>> {
+        self.input.lock().unwrap().upgrade()
+    }
+
     /// 捕获即使已恢复，握手也能识别在确认到达前发生的中断。
     pub fn interruptions(&self) -> u64 {
         self.interruptions.load(Relaxed)
@@ -444,7 +469,6 @@ struct Tap {
     hotkey: Hotkey,
     edges: Vec<Edge>,
     shared: Arc<Shared>,
-    events: Box<dyn Fn(TapEvent) + Send>,
     /// The hotkey's key is down; its repeats and release are swallowed too.
     hotkey_down: bool,
     displays: Vec<Rect>,
@@ -484,16 +508,26 @@ fn modifiers(flags: u64) -> u8 {
 impl Tap {
     /// Decides one event: `true` passes it on, `false` swallows it.
     fn handle(&mut self, kind: u32, event: CgEvent) -> bool {
-        let active = self.shared.active.load(Relaxed);
+        let input = self.shared.input();
         // SAFETY (every Quartz call below): `event` is this callback's live event.
-        match kind {
-            event::TAP_DISABLED_BY_TIMEOUT | event::TAP_DISABLED_BY_USER_INPUT => {
-                self.shared.interruptions.fetch_add(1, Relaxed);
-                self.hotkey_down = false;
-                (self.events)(TapEvent::CaptureLost);
-                unsafe { CGEventTapEnable(self.port, true) };
-                return true;
+        if matches!(
+            kind,
+            event::TAP_DISABLED_BY_TIMEOUT | event::TAP_DISABLED_BY_USER_INPUT
+        ) {
+            self.shared.interruptions.fetch_add(1, Relaxed);
+            self.hotkey_down = false;
+            if let Some(input) = input {
+                (input.events)(TapEvent::CaptureLost);
             }
+            unsafe { CGEventTapEnable(self.port, true) };
+            return true;
+        }
+        let Some(input) = input else {
+            self.hotkey_down = false;
+            return true;
+        };
+        let active = input.active.load(Relaxed);
+        match kind {
             event::KEY_DOWN | event::KEY_UP => {
                 let code = unsafe { CGEventGetIntegerValueField(event, field::KEY_CODE) } as u16;
                 let down = kind == event::KEY_DOWN;
@@ -503,7 +537,7 @@ impl Tap {
                     let flags = unsafe { CGEventGetFlags(event) };
                     if down && !repeat && modifiers(flags) == self.hotkey.modifiers {
                         self.hotkey_down = true;
-                        (self.events)(TapEvent::Hotkey);
+                        (input.events)(TapEvent::Hotkey);
                         return false;
                     }
                     if self.hotkey_down {
@@ -512,7 +546,7 @@ impl Tap {
                     }
                 }
                 if active {
-                    (self.events)(TapEvent::Key { code, down });
+                    (input.events)(TapEvent::Key { code, down });
                 }
             }
             event::FLAGS_CHANGED if active => {
@@ -520,18 +554,18 @@ impl Tap {
                 let flags = unsafe { CGEventGetFlags(event) };
                 if let Some(bit) = modifier_bit(code) {
                     let down = flags & bit != 0;
-                    (self.events)(TapEvent::Key { code, down });
+                    (input.events)(TapEvent::Key { code, down });
                 } else if code == CAPS_LOCK {
                     // The Mac reports each toggle; a press and release toggles the PC's.
-                    (self.events)(TapEvent::Key { code, down: true });
-                    (self.events)(TapEvent::Key { code, down: false });
+                    (input.events)(TapEvent::Key { code, down: true });
+                    (input.events)(TapEvent::Key { code, down: false });
                 }
             }
             event::LEFT_DOWN | event::RIGHT_DOWN | event::OTHER_DOWN if active => {
-                self.shared.button.store(true, Relaxed);
+                input.button.store(true, Relaxed);
             }
             event::LEFT_UP | event::RIGHT_UP | event::OTHER_UP if active => {
-                self.shared.button.store(false, Relaxed);
+                input.button.store(false, Relaxed);
             }
             event::MOVED | event::LEFT_DRAGGED | event::RIGHT_DRAGGED | event::OTHER_DRAGGED
                 if !active =>
@@ -539,7 +573,7 @@ impl Tap {
                 let at = unsafe { CGEventGetLocation(event) };
                 let dx = unsafe { CGEventGetIntegerValueField(event, field::MOUSE_DELTA_X) };
                 let dy = unsafe { CGEventGetIntegerValueField(event, field::MOUSE_DELTA_Y) };
-                self.check_edges(at, dx as f64, dy as f64);
+                self.check_edges(&input, at, dx as f64, dy as f64);
             }
             _ => {}
         }
@@ -548,8 +582,8 @@ impl Tap {
         !active
     }
 
-    fn check_edges(&mut self, at: CgPoint, dx: f64, dy: f64) {
-        if self.edges.is_empty() || self.shared.switching.load(Relaxed) {
+    fn check_edges(&mut self, input: &TapInput, at: CgPoint, dx: f64, dy: f64) {
+        if self.edges.is_empty() || input.switching.load(Relaxed) {
             return;
         }
         if self
@@ -564,8 +598,8 @@ impl Tap {
                 && let Some(along) = edge::at_edge(&self.displays, at.x, at.y, edge)
                 && let Some(display) = edge::display_at(&self.displays, at.x, at.y)
             {
-                self.shared.switching.store(true, Relaxed);
-                (self.events)(TapEvent::Edge {
+                input.switching.store(true, Relaxed);
+                (input.events)(TapEvent::Edge {
                     edge,
                     along,
                     display,
@@ -593,14 +627,8 @@ extern "C" fn on_event(
 
 /// Starts the event tap on a thread of its own, for as long as the process runs. Fails without
 /// Accessibility permission.
-pub fn start_tap(
-    hotkey: Hotkey,
-    edges: Vec<Edge>,
-    shared: Arc<Shared>,
-    events: impl Fn(TapEvent) + Send + 'static,
-) -> Result<(), String> {
+pub fn start_tap(hotkey: Hotkey, edges: Vec<Edge>, shared: Arc<Shared>) -> Result<(), String> {
     let (started, result) = mpsc::channel();
-    let events: Box<dyn Fn(TapEvent) + Send> = Box::new(events);
     thread::Builder::new()
         .name("crossglide-tap".into())
         .spawn(move || {
@@ -609,7 +637,6 @@ pub fn start_tap(
                 hotkey,
                 edges,
                 shared,
-                events,
                 hotkey_down: false,
                 displays: Vec::new(),
                 displays_read: None,
@@ -647,7 +674,9 @@ pub fn start_tap(
                 let _ = started.send(Ok(()));
                 CFRunLoopRun();
                 *shared.port.lock().expect("event tap lock poisoned") = None;
-                ((*tap).events)(TapEvent::CaptureLost);
+                if let Some(input) = shared.input() {
+                    (input.events)(TapEvent::CaptureLost);
+                }
                 CFMachPortInvalidate(port);
                 CFRelease(source);
                 CFRelease(port);
