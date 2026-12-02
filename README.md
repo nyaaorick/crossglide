@@ -29,7 +29,7 @@ Software KVMs move a mouse pointer. Crossglide moves a **touchpad**.
 
 ## Status
 
-Crossglide is **alpha**, and it's built to run from source for now: there are no installers or releases yet.
+Crossglide 处于 **alpha** 阶段。Windows x86_64 可从 Actions 下载测试 MSI，安装、配对和升级步骤见 [Windows 安装说明](packaging/windows/README.md)。
 
 | Feature | Status |
 | --- | --- |

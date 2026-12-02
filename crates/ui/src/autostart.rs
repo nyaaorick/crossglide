@@ -23,24 +23,45 @@ mod platform {
     const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const VALUE: &str = "Crossglide";
 
+    fn installed() -> Option<std::path::PathBuf> {
+        RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Crossglide\Installer")
+            .and_then(|key| key.get_value::<String, _>("Executable"))
+            .ok()
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_file())
+    }
+
+    pub fn launch_label() -> &'static str {
+        if installed().is_some_and(|path| super::exe().is_ok_and(|exe| exe == path)) {
+            "Crossglide（MSI 安装版）"
+        } else {
+            "Crossglide（源码调试）"
+        }
+    }
+
     pub fn enabled() -> bool {
         RegKey::predef(HKEY_CURRENT_USER)
             .open_subkey_with_flags(KEY, KEY_READ)
             .and_then(|key| key.get_value::<String, _>(VALUE))
-            .is_ok()
+            .is_ok_and(|command| !command.is_empty())
     }
 
-    /// Windows starts the build itself, wherever it is, so there's nothing to update.
+    /// 安装和升级时由 MSI 迁移已启用的登录项。
     pub fn refresh() -> Result<()> {
         Ok(())
     }
 
     pub fn set(on: bool) -> Result<()> {
-        let key = RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey_with_flags(KEY, KEY_SET_VALUE)
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey_with_flags(KEY, KEY_SET_VALUE)
             .context("can't open the Run key")?;
         if on {
-            let command = format!("\"{}\"", super::exe()?.display());
+            let exe = match installed() {
+                Some(path) => path,
+                None => super::exe()?,
+            };
+            let command = format!("\"{}\"", exe.display());
             key.set_value(VALUE, &command)
                 .context("can't write the Run value")
         } else {
@@ -175,3 +196,6 @@ mod platform {
 }
 
 pub use platform::{enabled, refresh, set};
+
+#[cfg(windows)]
+pub use platform::launch_label;

@@ -1,0 +1,52 @@
+name: 构建并验证 Windows 安装包
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - '.github/workflows/package-windows.yml'
+      - 'packaging/windows/**'
+      - 'crates/ui/**'
+      - 'drivers/touchpad/package/**'
+      - 'Cargo.lock'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: 测试签名、安装和卸载（x86_64）
+    runs-on: windows-2022
+    env:
+      DOTNET_ROLL_FORWARD: Major
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 配置 WiX 和 Windows SDK
+        shell: pwsh
+        run: |
+          dotnet tool install wix --version 4.0.6 --tool-path "$env:RUNNER_TEMP\wix"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$env:RUNNER_TEMP\wix" >> $env:GITHUB_PATH
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (!$tool) { throw '缺少 Windows SDK 签名工具' }
+          $tool.DirectoryName >> $env:GITHUB_PATH
+      - name: 创建运行器专用的短期签名证书
+        shell: pwsh
+        run: |
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Crossglide CI $env:GITHUB_RUN_ID" -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(1)
+          $public = Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\ci.cer"
+          Import-Certificate -CertStoreLocation Cert:\CurrentUser\Root -FilePath $public.FullName
+          "CROSSGLIDE_SIGN_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
+      - name: 构建并签名
+        run: python packaging/windows/package.py
+      - name: 从开始菜单启动并验证安装生命周期
+        shell: pwsh
+        run: ./packaging/windows/verify.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Crossglide-windows-${{ runner.arch }}
+          path: target/package-windows/*
+          if-no-files-found: error
