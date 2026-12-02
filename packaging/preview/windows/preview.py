@@ -165,7 +165,7 @@ class Preview:
     def rollback(self):
         self.change("previous")
 
-    def change(self, slot, *, from_tray=False):
+    def change(self, slot, *, tray_pid=None):
         with self.locked() as state:
             self.check_current(state)
             candidate = state[slot]
@@ -177,7 +177,9 @@ class Preview:
             for record in (candidate, old):
                 if record:
                     self.artifact(record)
-            if from_tray:
+            if tray_pid is not None:
+                if self.native.installed_pids() != {tray_pid}:
+                    raise RuntimeError("The requesting tray must be the only installed Crossglide process")
                 print("ready", flush=True)
                 if sys.stdin.readline() != "apply\n":
                     return
@@ -253,7 +255,7 @@ def main():
         elif args.command == "check":
             return preview.check()
         elif args.command == "apply-from-tray":
-            preview.change("staged", from_tray=True)
+            preview.change("staged", tray_pid=args.tray_pid)
         else:
             print("Waiting for any running installed Crossglide process to exit.", flush=True)
             if args.command == "apply-on-exit":
