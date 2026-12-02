@@ -29,7 +29,7 @@ Software KVMs move a mouse pointer. Crossglide moves a **touchpad**.
 
 ## Status
 
-Crossglide 处于 **alpha** 阶段。Mac 可使用原生作业构建的测试包，安装及配对见 [macOS 平台说明](packaging/macos/README.md)。下方保留双平台源码调试流程。
+Crossglide 处于 **alpha** 阶段。Mac 测试包的安装和配对见 [macOS 平台说明](packaging/macos/README.md)。Windows x86_64 MSI 目前仅供构建验证，构建、安装、配对和升级步骤见 [Windows 安装说明](packaging/windows/README.md)。下方保留双平台源码调试流程。
 
 | Feature | Status |
 | --- | --- |

@@ -126,6 +126,8 @@ The PC needs no full GUI. Today it runs the tray app, which runs the agent in th
 
 Mac 安装版使用固定标识 `com.crossglide.tray`。启用登录启动后，LaunchAgent 直接执行安装目录内的程序，替换整个应用包即可沿用该路径。源码调试继续使用配置目录内的副本。构建、依赖许可清单与验证方法见 [macOS 平台说明](../packaging/macos/README.md)。
 
+Windows MSI 按用户安装，固定 UpgradeCode 和安装目录。开始菜单快捷方式和已启用的登录项指向安装目录中的同一托盘程序。驱动仍由用户在托盘确认后提权安装。打包和签名步骤见 [Windows 安装说明](../packaging/windows/README.md)。
+
 1. `git clone` the repo.
 2. `just tray` runs the tray app from source (on the Mac, double-click `scripts/tray.command`; on Windows, drag `scripts\tray.ps1` into PowerShell), and `just dev` runs only the agent. CMake is needed once, because the `opus` crate builds libopus from source.
 3. `cargo watch -x run` rebuilds and restarts on save. Only changed files recompile, usually within seconds.

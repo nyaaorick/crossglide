@@ -37,6 +37,10 @@ Building the Windows touchpad driver (only if you change `drivers/touchpad/touch
 - [ ] Docs are updated: [README.md](../README.md) for what users see, [docs/DESIGN.md](DESIGN.md) for how and why, [ROADMAP.md](../ROADMAP.md) for status
 - [ ] One change per pull request, with a commit message like `feat(touch): …` or `fix(audio): …`
 
+## Windows 测试包
+
+在 Windows 构建机上运行 `python packaging/windows/package.py`。工具版本、测试作业、产物路径和正式签名配置见 [Windows 构建说明](../packaging/windows/README.md)。
+
 ## Reporting problems
 
 Say which Mac and which Windows build you have, and attach the relevant lines of `agent.log` (in `~/Library/Application Support/crossglide` on the Mac and `%APPDATA%\crossglide` on the PC).

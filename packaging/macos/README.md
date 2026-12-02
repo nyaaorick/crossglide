@@ -14,7 +14,7 @@ plutil -extract ProgramArguments.0 raw -o - ~/Library/LaunchAgents/com.crossglid
 
 ## 维护者构建与公证
 
-在原生 Mac 上安装 Rust、CMake、Python 3 和 Xcode 命令行工具，运行 `python3 packaging/macos/package.py`。脚本按当前 Rust 主机目标构建锁定的 release 二进制，从 Cargo 元数据读取版本，从 Mach-O 读取架构。默认使用 ad-hoc 测试签名。用 `ditto` 归档并重新解压验证签名后，在 `target/package-macos/` 输出 ZIP、SHA-256 文件和 JSON。每次 PR 更新会检出 PR 提交并执行打包。CI 也可手动触发，或由同仓库作业通过 `uses: ./.github/workflows/package-macos.yml` 调用，下载名为 `Crossglide-macos-${{ runner.arch }}` 的 Actions 产物。
+在原生 Mac 上安装 Rust、CMake、Python 3 和 Xcode 命令行工具，运行 `python3 packaging/macos/package.py`。脚本按当前 Rust 主机目标构建锁定的 release 二进制，从 Cargo 元数据读取版本，从 Mach-O 读取架构。默认使用 ad-hoc 测试签名。用 `ditto` 归档并重新解压验证签名后，在 `target/package-macos/` 输出 ZIP、SHA-256 文件和 JSON。PR 改动此工作流、打包或验收脚本、随包许可、构建清单、锁文件、工具链或 Mac 托盘使用的源码时，作业会检出 PR 提交并执行打包和安装验收。CI 也可手动触发，或由同仓库作业通过 `uses: ./.github/workflows/package-macos.yml` 调用，下载名为 `Crossglide-macos-${{ runner.arch }}` 的 Actions 产物。
 
 作业将测试包上传后按产物 ID 下载，再执行 `python3 packaging/macos/verify.py target/download-macos`。脚本核对 ZIP 校验和、JSON、签名和标准库声明，在两个临时 HOME 启动安装版。它调用与菜单共用的登录项写入和移除函数，核对首次启用后的程序路径，再由隔离的 LaunchAgent 启动安装版，确认两端交换指纹后建立连接，最后清除测试安装。运行记录包含检出的 SHA、产物链接和 ZIP 校验和。本机可对 `target/package-macos` 执行相同的验收，需要已登录的 macOS 图形会话。
 
