@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""在 macOS 上生成保留签名的 Crossglide 测试产物。"""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+OUTPUT = ROOT / "target/package-macos"
+BUNDLE_ID = "com.crossglide.tray"
+SUPPLEMENTS = Path(__file__).resolve().parent / "notices"
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def notices(resources, packages, target):
+    tree = output("cargo", "tree", "--locked", "--target", target, "-p", "crossglide-ui",
+                  "-e", "normal", "--prefix", "none", "--format", "{p}")
+    linked = {line.split(" (")[0] for line in tree.splitlines()}
+    sysroot = Path(output("rustc", "--print", "sysroot"))
+    shutil.copyfile(sysroot / "share/doc/rust/COPYRIGHT-library.html",
+                    resources / "COPYRIGHT-library.html")
+    shutil.copyfile(ROOT / "LICENSE", resources / "LICENSE")
+    with (resources / "THIRD-PARTY.txt").open("w", encoding="utf-8") as report:
+        for pkg in packages:
+            name = f"{pkg['name']} v{pkg['version']}"
+            if not pkg["source"] or name not in linked:
+                continue
+            print(name, pkg["license"] or pkg["license_file"], pkg["repository"] or "",
+                  sep=" | ", file=report)
+            directory = Path(pkg["manifest_path"]).parent
+            files = sorted(p for p in directory.rglob("*") if p.is_file()
+                           and p.name.lower().startswith(("license", "licence", "notice",
+                                                          "copying", "copyright")))
+            if not files:
+                mit = (SUPPLEMENTS / "dasp-LICENSE-MIT").read_text()
+                if pkg["name"] == "dasp_sample":
+                    print(mit, file=report)
+                elif pkg["repository"] == "https://github.com/madsmtm/objc2" or pkg["name"] == "realfft":
+                    if pkg["repository"] == "https://github.com/madsmtm/objc2":
+                        print((SUPPLEMENTS / "objc2-LICENSE.md").read_text(), file=report)
+                    print("作者：" + ", ".join(pkg["authors"]), file=report)
+                    print(mit[mit.index("Permission is hereby granted"):], file=report)
+                else:
+                    raise SystemExit(f"{name} 缺少许可声明，请核对上游文件")
+            for path in files:
+                print(f"\n[{path.relative_to(directory)}]", file=report)
+                print(path.read_text(encoding="utf-8", errors="replace"), file=report)
+            print(file=report)
+
+
+def package():
+    os.chdir(ROOT)
+    target = next(line.split()[1] for line in output("rustc", "-vV").splitlines()
+                  if line.startswith("host:"))
+    if not target.endswith("-apple-darwin"):
+        raise SystemExit("请在 macOS 构建机执行")
+    metadata = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1",
+                                 "--filter-platform", target))
+    version = next(p["version"] for p in metadata["packages"] if p["name"] == "crossglide-ui")
+    subprocess.run(["cargo", "build", "--release", "--locked", "--target", target,
+                    "-p", "crossglide-ui"], check=True)
+    binary = Path(metadata["target_directory"]) / target / "release/crossglide"
+    arch = output("lipo", "-archs", binary)
+    # 发布包只能依赖目标系统提供的库。
+    for line in output("otool", "-L", binary).splitlines()[1:]:
+        if not line.strip().startswith(("/System/Library/", "/usr/lib/")):
+            raise SystemExit(f"发现系统外动态依赖：{line}")
+    stem = f"Crossglide-{version}-macos-{arch}"
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=OUTPUT) as stage:
+        stage = Path(stage)
+        app = stage / "Crossglide.app"
+        contents = app / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        resources = contents / "Resources"
+        resources.mkdir()
+        shutil.copy2(binary, contents / "MacOS/crossglide")
+        with (contents / "Info.plist").open("wb") as plist:
+            plistlib.dump(dict(CFBundleIdentifier=BUNDLE_ID, CFBundleExecutable="crossglide",
+                               CFBundleName="Crossglide", CFBundlePackageType="APPL",
+                               CFBundleShortVersionString=version, CFBundleVersion=version,
+                               LSUIElement=True, NSLocalNetworkUsageDescription="连接局域网中的配对设备。"), plist)
+        notices(resources, metadata["packages"], target)
+        identity = os.environ.get("CROSSGLIDE_SIGN_IDENTITY", "-")
+        signing = ["codesign", "--force", "--options", "runtime", "--sign", identity]
+        if identity != "-":
+            signing.append("--timestamp")
+        subprocess.run([*signing, app], check=True)
+        archive = stage / (stem + ".zip")
+        zip_command = ["ditto", "-c", "-k", "--keepParent", app, archive]
+        subprocess.run(zip_command, check=True)
+        profile = os.environ.get("CROSSGLIDE_NOTARY_PROFILE")
+        if profile:
+            subprocess.run(["xcrun", "notarytool", "submit", archive, "--keychain-profile",
+                            profile, "--wait"], check=True)
+            subprocess.run(["xcrun", "stapler", "staple", app], check=True)
+            subprocess.run(["xcrun", "stapler", "validate", app], check=True)
+            archive.unlink()
+            subprocess.run(zip_command, check=True)
+        extracted = stage / "verify"
+        subprocess.run(["ditto", "-x", "-k", archive, extracted], check=True)
+        subprocess.run(["codesign", "--verify", "--strict", "--verbose=2",
+                        extracted / app.name], check=True)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        checksum = stage / (archive.name + ".sha256")
+        checksum.write_text(f"{digest}  {archive.name}\n")
+        manifest = stage / (stem + ".json")
+        manifest.write_text(json.dumps(dict(version=version, architecture=arch, target=target,
+                                            bundle_id=BUNDLE_ID, file=archive.name,
+                                            sha256=digest), indent=2) + "\n")
+        for path in (archive, checksum, manifest):
+            path.replace(OUTPUT / path.name)
+    print(OUTPUT / archive.name)
+
+
+if __name__ == "__main__":
+    package()
