@@ -16,6 +16,33 @@ OUTPUT = ROOT / "target/package-macos"
 BUNDLE_ID = "com.crossglide.tray"
 SUPPLEMENTS = Path(__file__).resolve().parent / "notices"
 
+# Some published crate archives omit their repository's license files. Review the
+# supplemental text again when a package version changes.
+SUPPLEMENTAL_LICENSES = {
+    "dtor v0.0.6": "dtor-LICENSE-MIT",
+    "dtor-proc-macro v0.0.5": "dtor-LICENSE-MIT",
+    "lyon v1.0.19": "lyon-LICENSE-MIT",
+    "lyon_algorithms v1.0.22": "lyon-LICENSE-MIT",
+    "lyon_geom v1.0.20": "lyon-LICENSE-MIT",
+    "lyon_path v1.0.19": "lyon-LICENSE-MIT",
+    "lyon_tessellation v1.0.23": "lyon-LICENSE-MIT",
+    "pathfinder_geometry v0.5.1": "pathfinder-LICENSE-MIT",
+    "pathfinder_simd v0.5.7": "pathfinder-LICENSE-MIT",
+    "profiling v1.0.18": "profiling-LICENSE-MIT",
+    "profiling-procmacros v1.0.18": "profiling-LICENSE-MIT",
+    "stacksafe v0.1.4": "stacksafe-LICENSE",
+    "stacksafe-macro v0.1.4": "stacksafe-LICENSE",
+    "svg_fmt v0.4.5": "svg_fmt-LICENSE",
+    "taffy v0.9.0": "taffy-LICENSE.md",
+    "zune-inflate v0.2.54": "zune-inflate-LICENSE-ZLIB",
+}
+
+# These releases specify MIT in Cargo.toml and credit their authors there.
+MIT_FROM_MANIFEST = {
+    "block v0.1.6", "convert_case v0.4.0", "leak v0.1.2", "leaky-cow v0.1.1",
+    "malloc_buf v0.0.6", "seahash v4.1.0",
+}
+
 
 def output(*args):
     return subprocess.check_output(args, text=True).strip()
@@ -42,12 +69,15 @@ def notices(resources, packages, target):
                                                           "copying", "copyright")))
             if not files:
                 mit = (SUPPLEMENTS / "dasp-LICENSE-MIT").read_text()
-                if pkg["name"] == "dasp_sample":
+                if name in SUPPLEMENTAL_LICENSES:
+                    print((SUPPLEMENTS / SUPPLEMENTAL_LICENSES[name]).read_text(), file=report)
+                elif pkg["name"] == "dasp_sample":
                     print(mit, file=report)
-                elif pkg["repository"] == "https://github.com/madsmtm/objc2" or pkg["name"] == "realfft":
+                elif (pkg["repository"] == "https://github.com/madsmtm/objc2"
+                      or pkg["name"] == "realfft" or name in MIT_FROM_MANIFEST):
                     if pkg["repository"] == "https://github.com/madsmtm/objc2":
                         print((SUPPLEMENTS / "objc2-LICENSE.md").read_text(), file=report)
-                    print("作者：" + ", ".join(pkg["authors"]), file=report)
+                    print("Authors: " + ", ".join(pkg["authors"]), file=report)
                     print(mit[mit.index("Permission is hereby granted"):], file=report)
                 else:
                     raise SystemExit(f"{name} 缺少许可声明，请核对上游文件")
