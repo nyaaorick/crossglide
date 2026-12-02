@@ -27,6 +27,8 @@ Building the Windows touchpad driver (only if you change `drivers/touchpad/touch
 
 ## Before you open a pull request
 
+GitHub CI checks the Rust packages changed in the PR. Shared Rust code runs on macOS and Windows, while the platform-specific touch backends run on their own OS. Workspace and toolchain settings affect the whole workspace. Changes to dependency manifests, the lockfile, or the audit policy run one dependency check on macOS.
+
 - [ ] `just lint` passes: `rustfmt` and `clippy`, with warnings as errors
 - [ ] `just test` passes, and new logic has a unit test beside it (tests live in a `#[cfg(test)]` module in the same file)
 - [ ] `just deny` passes if you added a dependency
