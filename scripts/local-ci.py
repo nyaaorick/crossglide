@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -20,20 +21,49 @@ def run(*args):
     return result.stdout
 
 
-def check(base, request):
-    root = Path(os.fsdecode(run("git", "rev-parse", "--show-toplevel").strip()))
+def review_record(directory, name, root):
+    path = (directory / name).resolve(strict=True)
+    if path.is_relative_to(root):
+        raise ValueError(f"{name} must be outside the checkout")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(record, dict):
+        raise ValueError(f"Expected a JSON object in {name}")
+    return record
+
+
+def review_base(directory, root, head):
+    if directory.is_relative_to(root):
+        raise ValueError("The review directory must be outside the checkout")
+    request = review_record(directory, "request.json", root)
+    version = review_record(directory, "pr-version.json", root)
+    repository = "nyaaorick/crossglide"
+    if request.get("SPEC_REPO") != repository or version.get("repository") != repository:
+        raise ValueError(f"The request and PR version must identify {repository}")
+    if version.get("base_ref") != "main":
+        raise ValueError("The PR version must target main")
+    number = version.get("number")
+    if type(number) is not int or number <= 0 or type(request.get("PR")) is not int or request["PR"] != number:
+        raise ValueError("PR must match the recorded PR number")
+    if request.get("HEAD_SHA") != head or version.get("head_sha") != head:
+        raise ValueError(f"HEAD_SHA and the PR version must match the checked-out commit {head}")
+    base = version.get("base_sha")
+    if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}", base) or request.get("BASE_SHA") != base:
+        raise ValueError("BASE_SHA must match the full commit SHA in the PR version")
+    return base
+
+
+def check(base, directory):
+    root = Path(os.fsdecode(run("git", "rev-parse", "--show-toplevel").strip())).resolve()
     os.chdir(root)
     head = run("git", "rev-parse", "HEAD").decode().strip()
-    if request is not None:
+    if directory is not None:
         if base is not None:
             raise ValueError("--base cannot override a review request")
-        if request.get("HEAD_SHA") != head:
-            raise ValueError(f"HEAD_SHA must match the checked-out commit {head}")
-        base = "refs/remotes/origin/main"
+        base = review_base(directory, root, head)
     base_sha = run("git", "rev-parse", "--verify", "--end-of-options",
                    f"{base or 'origin/main'}^{{commit}}").decode().strip()
-    if request is not None and request.get("BASE_SHA") != base_sha:
-        raise ValueError(f"BASE_SHA must match {base} at {base_sha}")
+    if directory is not None and base != base_sha:
+        raise ValueError("BASE_SHA must identify the commit itself")
     # Only ordinary cached entries let status inspect the whole checkout.
     entries = run("git", "ls-files", "-v", "-z").split(b"\0")
     for entry in entries:
@@ -102,12 +132,8 @@ def main():
     args = parser.parse_args(sys.argv[2:])
     request_dir = os.environ.get("PWF_REVIEW_DIR")
     try:
-        request = None
-        if request_dir is not None:
-            request = json.loads((Path(request_dir) / "request.json").read_text())
-            if not isinstance(request, dict):
-                raise ValueError("Expected a review request object")
-        check(args.base, request)
+        directory = Path(request_dir).resolve() if request_dir is not None else None
+        check(args.base, directory)
     except (OSError, SyntaxError, ValueError, ElementTree.ParseError, StopIteration) as error:
         print(f"Local CI failed: {error}", file=sys.stderr)
         return 1

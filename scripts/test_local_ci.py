@@ -29,9 +29,14 @@ class LocalCI(unittest.TestCase):
         self.write("child.rs", "fn child(){ }\n")
         self.write("parent.rs", "mod child;\n")
         (self.repo / "fixture.toml").symlink_to("README.md")
+        self.pin_path = self.root / "pr-version.json"
+        self.pin = {"repository": "nyaaorick/crossglide", "number": 46, "base_ref": "main"}
         self.base = self.commit("README.md", "child.rs", "parent.rs", "fixture.toml")
         self.git("update-ref", "refs/remotes/origin/main", self.base)
-        self.request = {"BASE_SHA": self.base, "HEAD_SHA": self.base}
+        self.request = {"SPEC_REPO": "nyaaorick/crossglide", "PR": 46,
+                        "BASE_SHA": self.base, "HEAD_SHA": self.base}
+        self.pin["base_sha"] = self.base
+        self.record_pin()
         self.env = {**os.environ, "PWF_REVIEW_DIR": str(self.root)}
 
     def git(self, *args):
@@ -45,7 +50,13 @@ class LocalCI(unittest.TestCase):
     def commit(self, *paths):
         self.git("add", "--", *paths)
         self.git("commit", "-qm", "Fixture")
-        return self.git("rev-parse", "HEAD")
+        head = self.git("rev-parse", "HEAD")
+        self.pin["head_sha"] = head
+        self.record_pin()
+        return head
+
+    def record_pin(self):
+        self.pin_path.write_text(json.dumps(self.pin))
 
     def gate(self, case, exit_code, message):
         (self.root / "request.json").write_text(json.dumps(self.request))
@@ -66,17 +77,38 @@ class LocalCI(unittest.TestCase):
         for key, invalid in (("HEAD_SHA", None), ("HEAD_SHA", self.base), ("BASE_SHA", None),
                              ("BASE_SHA", "f" * 40), ("BASE_SHA", unrelated), ("BASE_SHA", head)):
             with self.subTest(key=key, invalid=invalid):
-                self.request = {"BASE_SHA": self.base, "HEAD_SHA": head}
+                self.request.update(BASE_SHA=self.base, HEAD_SHA=head)
                 if invalid is None:
                     del self.request[key]
                 else:
                     self.request[key] = invalid
                 self.gate(f"{key}={invalid}", 1, key)
 
+    def test_version_record(self):
+        self.pin_path.unlink()
+        self.gate("missing pin", 1, "pr-version.json")
+        for key, value in (("repository", "other/crossglide"), ("base_ref", "other"),
+                           ("number", 47), ("head_sha", "f" * 40), ("base_sha", None)):
+            with self.subTest(key=key):
+                self.pin_path.write_text(json.dumps({**self.pin, key: value}))
+                self.gate(f"pin {key} mismatch", 1, "Local CI failed")
+        self.write("pin.json", json.dumps(self.pin))
+        self.pin_path.unlink()
+        self.pin_path.symlink_to(self.repo / "pin.json")
+        self.gate("checkout-supplied pin", 1, "outside the checkout")
+
+    def test_pinned_base_must_resolve_and_share_history(self):
+        unrelated = self.git("commit-tree", "HEAD^{tree}", "-m", "Unrelated")
+        for base in ("f" * 40, unrelated):
+            self.pin["base_sha"] = self.request["BASE_SHA"] = base
+            self.record_pin()
+            self.gate(f"invalid pinned base {base}", 1, "Local CI failed")
+
     def test_clean_head(self):
         self.write("README.md", "Docs\n")
         self.request["HEAD_SHA"] = self.commit("README.md")
-        self.gate("documentation", 0, "1 changed file")
+        self.git("update-ref", "refs/remotes/origin/main", self.request["HEAD_SHA"])
+        self.gate("documentation after main advanced", 0, "1 changed file")
         self.write("extra", "Untracked\n")
         self.gate("untracked", 1, "clean worktree")
         (self.repo / "extra").unlink()
@@ -110,7 +142,8 @@ class LocalCI(unittest.TestCase):
                 self.gate(name, 1, "Local CI failed")
                 # Each diff contains only this subtest's input.
                 self.git("update-ref", "refs/remotes/origin/main", self.request["HEAD_SHA"])
-                self.request["BASE_SHA"] = self.request["HEAD_SHA"]
+                self.pin["base_sha"] = self.request["BASE_SHA"] = self.request["HEAD_SHA"]
+                self.record_pin()
 
     def test_type_change(self):
         (self.repo / "fixture.toml").unlink()
