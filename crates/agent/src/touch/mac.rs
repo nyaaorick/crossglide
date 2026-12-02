@@ -1202,14 +1202,14 @@ mod tests {
             edge: Some(Edge::Left),
             display: DISPLAY,
         };
-        let strip = Some(Hint {
+        let expected_hint = Some(Hint {
             edge: Edge::Left,
             display: DISPLAY,
         });
         peer.tap.send(push).unwrap();
         assert_eq!(peer.handle(enter.clone()).await, Response::Ok);
         wait_owner(&mut owner, windows).await;
-        assert_eq!(*hint.borrow(), strip);
+        assert_eq!(*hint.borrow(), expected_hint);
 
         let pressed = peer.press_input(1).await;
         let old_packet = peer.capture_packet(&peer.capture, &pressed).await;
@@ -1285,7 +1285,7 @@ mod tests {
         wait_owner(&mut owner, windows).await;
         assert!(replacement.active.load(SeqCst));
         assert!(!peer.capture.active.load(SeqCst));
-        assert_eq!(*hint.borrow(), strip);
+        assert_eq!(*hint.borrow(), expected_hint);
 
         let new_frame = Frame {
             contacts: vec![Contact {
@@ -1328,12 +1328,13 @@ mod tests {
         wait_owner(&mut owner, windows).await;
         assert!(next.capture.active.load(SeqCst));
         assert!(!replacement.active.load(SeqCst));
-        assert_eq!(*hint.borrow(), strip);
+        assert_eq!(*hint.borrow(), expected_hint);
         let capture = next.capture.clone();
         next.check_late_press(&capture, &second_packet, &pressed)
             .await;
         next.conn.close(0u32.into(), b"disconnect");
         next.task.await.unwrap();
+        assert_eq!(*hint.borrow(), None);
     }
 
     #[tokio::test]

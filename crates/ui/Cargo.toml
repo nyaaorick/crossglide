@@ -31,13 +31,14 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSAccessibilityProtocols",
     "NSApplication",
     "NSColor",
+    "NSGradient",
     "NSGraphics",
     "NSResponder",
     "NSRunningApplication",
     "NSScreen",
     "NSView",
-    "NSVisualEffectView",
     "NSWindow",
+    "objc2-core-foundation",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
 raw-window-handle = "0.6"

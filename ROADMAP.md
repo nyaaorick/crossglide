@@ -226,7 +226,7 @@ A minimal tray app, brought forward from M6 so the Mac and PC setup can be used 
 
 The menu shows the connection and the audio state (device, and latency on the Mac), and has: Audio on/off (reconnects; not remembered after a restart), Open log, Open config folder, Start at login (a `Run` registry value on Windows, pointing at the exe that set it; a LaunchAgent on macOS, pointing at a copy of the newest build in the config directory, since macOS stalls a login item that lives in Desktop or Documents. `just tray` and `scripts/tray.command` sign the Mac build with the Apple Development certificate, so its Accessibility permission survives rebuilds), and Quit, which tells the other machine it's stopping. The log goes to the terminal and to `agent.log`. Only one copy runs per user.
 
-The Mac tray shows a frosted strip on the handoff display while Windows has input control. The tray also has an *Install touchpad driver* item (greyed out with "(Windows only)" on the Mac). Touch must work when the app starts at login. See the [touchpad milestone](#touchpad-m10-brought-forward) for coverage.
+The Mac tray shows a soft red glow around the handoff display while Windows has input control. The tray also has an *Install touchpad driver* item (greyed out with "(Windows only)" on the Mac). Touch must work when the app starts at login. See the [touchpad milestone](#touchpad-m10-brought-forward) for coverage.
 
 Mac 已有[可签名的安装测试包](packaging/macos/README.md)，Windows 已有[可签名并支持原地升级的测试 MSI](packaging/windows/README.md)。两个平台均通过 `agent.toml` 设置和配对。公开发行产物和依赖许可复核待后续汇总。
 
@@ -270,8 +270,8 @@ The Mac's trackpad controls the PC as a native Windows Precision Touchpad, over 
 
 **Edge hint** (all Rust; the driver stays C). Returning stays as it is: the PC's side opposite any configured edge brings control back. Start at login already exists and needs no work.
 
-- [x] **Hint window.** The Mac tray handles edge hints on the same GPUI main-thread loop as the connection panel. A borderless, click-through AppKit window uses an `NSVisualEffectView` for the frosted strip. `edge::strip_rect` places the 28-point strip on the handoff edge, and the tray converts its Quartz coordinates to an AppKit frame.
-- [x] **Confirmed handoff.** The agent sends the tray the originating display and edge after the peer acknowledges takeover. For a hotkey or an agent ownership request it records the pointer display and uses the first configured edge, or the top when the list is empty. Returning to the Mac clears the strip through the same ownership callback.
+- [x] **Hint window.** The Mac tray handles edge hints on the same GPUI main-thread loop as the connection panel. A borderless, click-through AppKit window draws a red gradient along each edge of the selected display. Each gradient fades to transparent over 28 points.
+- [x] **Confirmed handoff.** The agent sends the tray the originating display and edge after the peer acknowledges takeover. For a hotkey or an agent ownership request it records the pointer display. Returning to the Mac or disconnecting clears the glow through the same ownership callback.
 
 **Installing the driver from the tray (Windows only)** (design in the [design doc](docs/DESIGN.md#installing-the-driver-from-the-tray)). The signed package is committed in the repo, so a `git pull` is all a PC needs:
 

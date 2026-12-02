@@ -94,6 +94,12 @@ pub fn strip_rect(display: Rect, edge: Edge, thickness: f64) -> Rect {
     }
 }
 
+/// The four 28-point bands that fade toward the center of the handoff display.
+pub fn glow_strips(display: Rect) -> [(Edge, Rect); 4] {
+    [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom]
+        .map(|edge| (edge, strip_rect(display, edge, 28.0)))
+}
+
 /// If the pointer at `(x, y)` sits on `edge` of the whole desktop (no display continues past
 /// it), how far along that edge, from 0 (left or top) to 1.
 pub fn at_edge(displays: &[Rect], x: f64, y: f64, edge: Edge) -> Option<f64> {
@@ -262,6 +268,37 @@ mod tests {
                 h: 28.0
             }
         );
+    }
+
+    #[test]
+    fn glow_stays_on_the_selected_display_and_leaves_its_center_clear() {
+        let secondary = Rect {
+            x: -1280.0,
+            y: -320.0,
+            w: 1280.0,
+            h: 1024.0,
+        };
+        let displays = [desk()[0], secondary];
+        for display in displays {
+            let mid_x = display.x + display.w / 2.0;
+            let mid_y = display.y + display.h / 2.0;
+            let selected = display_at(&displays, mid_x, mid_y).unwrap();
+            assert_eq!(selected, display);
+            let strips = glow_strips(selected);
+            for (x, y) in [
+                (display.x, mid_y),
+                (display.right() - 1.0, mid_y),
+                (mid_x, display.y),
+                (mid_x, display.bottom() - 1.0),
+            ] {
+                assert!(strips.iter().any(|(_, strip)| strip.contains(x, y)));
+            }
+            for (_, strip) in strips {
+                assert!(display.contains(strip.x, strip.y));
+                assert!(strip.right() <= display.right() && strip.bottom() <= display.bottom());
+                assert!(!strip.contains(mid_x, mid_y));
+            }
+        }
     }
 
     #[test]
