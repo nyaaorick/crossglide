@@ -52,8 +52,10 @@ jobs:
 
 正式签名需要 Apple Developer Program 的 **Developer ID Application** 证书和私钥。先将其导入构建机解锁的钥匙串，允许 `codesign` 访问，再设置 `CROSSGLIDE_SIGN_IDENTITY` 为证书名或指纹。脚本启用 Hardened Runtime 并为证书签名请求时间戳。使用 Xcode 的 `xcrun notarytool store-credentials` 创建钥匙串配置（Apple ID、团队 ID、应用专用密码，或 App Store Connect API 密钥）。将配置名传给 `CROSSGLIDE_NOTARY_PROFILE`，脚本提交 ZIP、等待结果、装订并验证票据，再生成最终 ZIP 和校验信息。凭据由发布环境注入。可在干净 Mac 上用 `spctl --assess --type execute --verbose Crossglide.app` 核对正式包。
 
-## 随包许可与公开发布条件
+## Bundle notices and binary distribution
 
-`Contents/Resources/LICENSE` 是 Crossglide 的 GPL-2.0-only 许可。同目录的 `COPYRIGHT-library.html` 来自构建时 `rustc --print sysroot` 对应的工具链，包含静态链接的 Rust 标准库及其内含组件的许可与版权声明。`THIRD-PARTY.txt` 按当前目标的 Cargo 常规依赖树列出版本、许可表达式和上游地址，附带 crate 内的许可、版权与 NOTICE 文件，包括静态链接的 libopus 的 COPYING 和 ring 的 BoringSSL 声明。对未在 crate 内单独提供许可文件的依赖，另附 dasp 上游的 MIT 声明（`97c3bb9`）、objc2 上游许可说明（`8852b42`），以及 realfft 声明的 MIT 条款与作者信息。新增依赖缺失声明时构建会报错。
+Under `Contents/Resources`, `LICENSE` contains Crossglide’s GPL-2.0-only license. `COPYRIGHT-library.html` comes from the build toolchain’s sysroot and covers the linked Rust standard library and its components. `THIRD-PARTY.txt` lists each external crate in the Mac target’s normal dependency tree with its version, license and upstream URL. It includes license, copyright and NOTICE files from the crate archives, including libopus’s COPYING and ring’s BoringSSL notices.
 
-当前锁定版本的 `ring` 声明 `Apache-2.0 AND ISC`，`cpal`、`tao` 和 `gethostname` 声明 `Apache-2.0`，`dpi` 声明 `Apache-2.0 AND MIT`。项目设计已记录 GPL-2.0-only 的兼容性阻碍。当前产物供安装验证，公开发行前由维护者解决许可兼容性、复核随包声明并安排对应源码的提供方式。
+For archives that omit license files, the packager includes reviewed upstream notices for dasp, objc2, dtor, lyon, pathfinder, profiling, stacksafe, svg_fmt, taffy and zune-inflate. It also includes MIT terms and manifest author credits for realfft and the releases listed in `MIT_FROM_MANIFEST`. When updating a dependency, check its archive and the version-specific entries in the [packaging script](package.py). The build stops if a linked archive lacks notices and has no reviewed fallback.
+
+The Mac binary links GPUI 0.2.2 (Apache-2.0). Other linked crates with Apache-2.0 terms include cpal, gethostname and ring. Developers can build and test the app privately from source. Before distributing the linked binary, maintainers must resolve compatibility with Crossglide’s GPL-2.0-only license, review the bundled notices and arrange access to corresponding source. Signing and notarization establish the app’s provenance. The license basis for distribution is a separate requirement. [Design and license analysis](../../docs/DESIGN.md#licence-and-dependencies)

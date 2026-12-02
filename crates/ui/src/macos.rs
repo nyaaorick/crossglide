@@ -73,6 +73,72 @@ impl Render for ConnectionPanel {
     }
 }
 
+trait PanelWindows {
+    type Handle: Copy;
+
+    fn activate_panel(&mut self, panel: Self::Handle) -> bool;
+    fn open(&mut self, status: &View) -> Option<Self::Handle>;
+    fn show_status(&mut self, panel: Self::Handle, status: &View) -> bool;
+}
+
+impl PanelWindows for App {
+    type Handle = WindowHandle<ConnectionPanel>;
+
+    fn activate_panel(&mut self, panel: Self::Handle) -> bool {
+        panel
+            .update(self, |_, window, _| window.activate_window())
+            .is_ok()
+    }
+
+    fn open(&mut self, status: &View) -> Option<Self::Handle> {
+        let bounds = Bounds::centered(None, size(px(420.), px(170.)), self);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(300.), px(120.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Crossglide Connection".into()),
+                ..Default::default()
+            }),
+            is_minimizable: false,
+            ..Default::default()
+        };
+        match self.open_window(options, |window, cx| {
+            cx.new(|_| ConnectionPanel::new(status.clone(), window))
+        }) {
+            Ok(panel) => Some(panel),
+            Err(error) => {
+                tracing::warn!("can't open the connection panel: {error:#}");
+                None
+            }
+        }
+    }
+
+    fn show_status(&mut self, panel: Self::Handle, status: &View) -> bool {
+        panel
+            .update(self, |panel, window, cx| {
+                *panel = ConnectionPanel::new(status.clone(), window);
+                cx.notify();
+            })
+            .is_ok()
+    }
+}
+
+fn activate_or_open_panel<W: PanelWindows>(
+    panel: &mut Option<W::Handle>,
+    status: &View,
+    windows: &mut W,
+) {
+    if !panel.is_some_and(|handle| windows.activate_panel(handle)) {
+        *panel = windows.open(status);
+    }
+}
+
+fn refresh_panel<W: PanelWindows>(panel: &mut Option<W::Handle>, status: &View, windows: &mut W) {
+    if panel.is_some_and(|handle| !windows.show_status(handle, status)) {
+        *panel = None;
+    }
+}
+
 struct MacTray {
     agent: Agent,
     tray: Tray,
@@ -90,48 +156,19 @@ impl MacTray {
         if self.tray.shown.as_ref() == Some(&status) {
             return;
         }
-        if let Some(panel) = self.panel
-            && panel
-                .update(cx, |panel, window, cx| {
-                    *panel = ConnectionPanel::new(status.clone(), window);
-                    cx.notify();
-                })
-                .is_err()
-        {
-            self.panel = None;
-        }
+        refresh_panel(&mut self.panel, &status, cx);
         self.tray.show(status);
     }
 
     fn open_panel(&mut self, cx: &mut App) {
         cx.activate(true);
-        if let Some(panel) = self.panel
-            && panel
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        {
-            return;
-        }
-
-        let bounds = Bounds::centered(None, size(px(420.), px(170.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(300.), px(120.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Crossglide Connection".into()),
-                ..Default::default()
-            }),
-            is_minimizable: false,
-            ..Default::default()
-        };
         // refresh() runs before the tray starts receiving menu events.
-        let status = self.tray.shown.clone().expect("tray has an initial status");
-        match cx.open_window(options, |window, cx| {
-            cx.new(|_| ConnectionPanel::new(status, window))
-        }) {
-            Ok(panel) => self.panel = Some(panel),
-            Err(error) => tracing::warn!("can't open the connection panel: {error:#}"),
-        }
+        let status = self
+            .tray
+            .shown
+            .as_ref()
+            .expect("tray has an initial status");
+        activate_or_open_panel(&mut self.panel, status, cx);
     }
 
     fn menu(&mut self, menu: MenuEvent, cx: &mut App) {
@@ -215,4 +252,75 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
         })
         .detach();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Color;
+
+    #[derive(Default)]
+    struct Windows {
+        // An empty entry represents a panel closed by the user.
+        panels: Vec<Option<View>>,
+        activations: Vec<usize>,
+    }
+
+    impl PanelWindows for Windows {
+        type Handle = usize;
+
+        fn activate_panel(&mut self, panel: usize) -> bool {
+            self.activations.push(panel);
+            self.panels[panel].is_some()
+        }
+
+        fn open(&mut self, status: &View) -> Option<usize> {
+            self.panels.push(Some(status.clone()));
+            Some(self.panels.len() - 1)
+        }
+
+        fn show_status(&mut self, panel: usize, status: &View) -> bool {
+            let Some(shown) = &mut self.panels[panel] else {
+                return false;
+            };
+            *shown = status.clone();
+            true
+        }
+    }
+
+    #[test]
+    fn panel_reuses_live_window_and_reopens_with_latest_tray_status() {
+        let waiting = View {
+            color: Color::Grey,
+            headline: "Waiting".into(),
+            detail: "Not connected yet".into(),
+        };
+        let connected = View {
+            color: Color::Green,
+            headline: "Connected to PC".into(),
+            detail: "Audio is off".into(),
+        };
+        let mut windows = Windows::default();
+        let mut panel = None;
+
+        activate_or_open_panel(&mut panel, &waiting, &mut windows);
+        activate_or_open_panel(&mut panel, &waiting, &mut windows);
+        assert_eq!(windows.activations, [0]);
+        assert_eq!(windows.panels, [Some(waiting.clone())]);
+
+        refresh_panel(&mut panel, &connected, &mut windows);
+        assert_eq!(windows.panels, [Some(connected.clone())]);
+
+        windows.panels[0] = None;
+        activate_or_open_panel(&mut panel, &connected, &mut windows);
+        assert_eq!(panel, Some(1));
+        assert_eq!(windows.panels[1].as_ref(), Some(&connected));
+
+        windows.panels[1] = None;
+        refresh_panel(&mut panel, &waiting, &mut windows);
+        assert_eq!(panel, None);
+        assert_eq!(windows.panels, [None, None]);
+        activate_or_open_panel(&mut panel, &waiting, &mut windows);
+        assert_eq!(windows.panels[2].as_ref(), Some(&waiting));
+    }
 }

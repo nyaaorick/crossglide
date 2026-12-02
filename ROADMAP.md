@@ -270,7 +270,7 @@ The Mac's trackpad controls the PC as a native Windows Precision Touchpad, over 
 
 **Edge hint** (all Rust; the driver stays C). Returning stays as it is: the PC's side opposite any configured edge brings control back. Start at login already exists and needs no work.
 
-- [x] **Hint window.** A borderless, transparent, click-through, always-on-top window in the tray app's `tao` event loop, blurred with `window-vibrancy` (fallback: `objc2-app-kit`), 28 pt wide, no fade and no config. `edge::strip_rect(display, edge)` places it (unit-tested for all four edges).
+- [x] **Hint window.** The Mac tray handles edge hints on the same GPUI main-thread loop as the connection panel. A borderless, click-through AppKit window uses an `NSVisualEffectView` for the frosted strip. `edge::strip_rect` places the 28-point strip on the handoff edge, and the tray converts its Quartz coordinates to an AppKit frame.
 - [x] **Agent to window.** `TapEvent::Edge` carries the display the pointer left from. The agent gets an optional callback in its settings, called on `Local::activate` (show, with the edge and display) and `Local::deactivate` (hide), which every route back goes through. The tray forwards it to its event loop; the plain `crossglide-agent` command has none.
 
 **Installing the driver from the tray (Windows only)** (design in the [design doc](docs/DESIGN.md#installing-the-driver-from-the-tray)). The signed package is committed in the repo, so a `git pull` is all a PC needs:

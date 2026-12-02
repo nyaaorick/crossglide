@@ -31,16 +31,20 @@ impl HintWindow {
         let Some(primary) = NSScreen::screens(mtm).firstObject() else {
             return;
         };
-        let strip = strip_rect(hint.display, hint.edge, THICKNESS);
-        // Quartz starts at the primary display's top left. AppKit starts at its bottom left.
-        let frame = NSRect::new(
-            NSPoint::new(strip.x, primary.frame().size.height - strip.y - strip.h),
-            NSSize::new(strip.w, strip.h),
-        );
+        let frame = hint_frame(hint, primary.frame().size.height);
         let window = self.window.get_or_insert_with(|| make(mtm, frame));
         window.setFrame_display(frame, true);
         window.orderFrontRegardless();
     }
+}
+
+fn hint_frame(hint: Hint, primary_height: f64) -> NSRect {
+    let strip = strip_rect(hint.display, hint.edge, THICKNESS);
+    // Quartz starts at the primary display's top left. AppKit starts at its bottom left.
+    NSRect::new(
+        NSPoint::new(strip.x, primary_height - strip.y - strip.h),
+        NSSize::new(strip.w, strip.h),
+    )
 }
 
 fn make(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
@@ -76,4 +80,30 @@ fn make(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
     effect.setState(NSVisualEffectState::Active);
     window.setContentView(Some(&effect));
     window
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossglide_touch::edge::{Edge, Rect};
+
+    #[test]
+    fn appkit_places_strips_relative_to_the_primary_display() {
+        let display = Rect {
+            x: -1280.,
+            y: -320.,
+            w: 1280.,
+            h: 1024.,
+        };
+        for (edge, x, y, w, h) in [
+            (Edge::Top, -1280., 1192., 1280., 28.),
+            (Edge::Bottom, -1280., 196., 1280., 28.),
+            (Edge::Right, -28., 196., 28., 1024.),
+        ] {
+            assert_eq!(
+                hint_frame(Hint { display, edge }, 900.),
+                NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+            );
+        }
+    }
 }
