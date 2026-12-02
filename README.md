@@ -7,7 +7,7 @@
 Glide the pointer off the edge of your Mac's screen and it lands on the PC, driven by the real MacBook trackpad.
 The PC's audio plays out of the Mac. All of it runs over one encrypted connection on your local network, and it's written in Rust.
 
-[![CI](https://github.com/nyaaorick/crossglide/actions/workflows/ci.yml/badge.svg)](https://github.com/nyaaorick/crossglide/actions/workflows/ci.yml)
+[![Local merge checks](https://img.shields.io/badge/merge_checks-local-blue.svg)](docs/CONTRIBUTING.md#before-you-open-a-pull-request)
 [![License: 0BSD](https://img.shields.io/badge/license-0BSD-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/rust-2024-orange.svg)
 ![Status](https://img.shields.io/badge/status-alpha-yellow.svg)

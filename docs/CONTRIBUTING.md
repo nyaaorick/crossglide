@@ -31,7 +31,9 @@ Building the Windows touchpad driver (only if you change `drivers/touchpad/touch
 
 ## Before you open a pull request
 
-通用 Rust CI 按文件变更选择检查范围。PR 从合并基点与 PR head 比较，推送到 `main` 时比较推送前后的提交。纯文档或独立安装包文件变更只运行范围判定。共享代码变更在 macOS 和 Windows 上检查所属 crate 及直接或间接依赖它的 workspace 成员；触控平台模块只在对应平台执行同样的检查。workspace 或工具链配置变更覆盖全部成员。依赖清单或 `Cargo.lock` 有变更时，在 macOS 上执行一次依赖审计。
+Run the local merge gate with `python3 scripts/local-ci.py --base origin/main` from a full, clean checkout. All tracked files must have both the `assume-unchanged` and `skip-worktree` flags clear. For a review, pworkflow supplies `request.json` and an independently captured GitHub PR version in `pr-version.json` beside it, outside the checkout. The gate requires a Crossglide PR targeting `main`, matching PR numbers and full commit SHAs, and a checkout at the recorded head. It selects files from the recorded `base...head` diff even if `origin/main` has advanced. Non-ignored untracked files count as local changes. The gate checks the diff, checks formatting in changed Rust files, and selects manifest, workflow, and syntax checks by path. The ten-second budget runs from launch of the Crossglide command through exit, including Git, parsers, and selected commands. The gate rejects individual TOML files larger than 32 MiB before parsing.
+
+Use the build and test recipes above to exercise platform behavior. The macOS and Windows package workflows run on manual dispatch or from a release workflow.
 
 - [ ] `just lint` passes: `rustfmt` and `clippy`, with warnings as errors
 - [ ] `just test` passes, and new logic has a unit test beside it (tests live in a `#[cfg(test)]` module in the same file)
