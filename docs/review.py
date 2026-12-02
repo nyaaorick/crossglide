@@ -12,12 +12,25 @@ LOCAL_REPORT_KEYS = {"head_sha", "spec_sha", "verdict", "summary", "blockers", "
 
 
 def evidence_names_path(path, evidence):
-    # Allow prose, Markdown quoting, and file:line references around a repository path.
-    reference = re.compile(
-        r"""(?:^|[\s`'"(\[])(?:\./)?""" + re.escape(path)
-        + r"""(?::\d+(?::\d+)?)?(?=$|[\s`'")\]]|[.,:;!?](?:\s|$))"""
-    )
-    return any(reference.search(item) for item in evidence)
+    """Match a path in prose or a complete Markdown code span.
+
+    >>> evidence_names_path("docs/review.py", ["Ran tests for `archived docs/review.py`."])
+    False
+    >>> evidence_names_path("docs/review.py", ["Inspected docs/review.py:13-20 and checked quoted paths."])
+    True
+    """
+    location = r"(?:\./)?" + re.escape(path) + r"(?::\d+(?::\d+|-\d+)?)?"
+    prose = re.compile(r"""(?:^|[\s'"(\[])""" + location + r"""(?=$|[\s'")\]]|[.,:;!?](?:\s|$))""")
+    code_span = re.compile(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)", re.DOTALL)
+    for item in evidence:
+        start = 0
+        for span in code_span.finditer(item):
+            if prose.search(item, start, span.start()) or re.fullmatch(location, span[2].strip()):
+                return True
+            start = span.end()
+        if prose.search(item, start):
+            return True
+    return False
 
 
 def validate(req, rep):
