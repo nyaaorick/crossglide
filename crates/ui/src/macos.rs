@@ -260,7 +260,7 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
                 cx.background_executor().timer(REFRESH).await;
                 if update_exit.try_recv().is_ok() {
                     tracing::info!("quitting to apply the staged personal preview");
-                    let _ = cx.update(App::quit);
+                    let _ = cx.update(|cx| cx.quit());
                     break;
                 }
                 if cx.update_global::<MacTray, _>(MacTray::refresh).is_err() {
