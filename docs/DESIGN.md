@@ -222,7 +222,7 @@ flowchart LR
 | Compression | libopus via the `opus` crate (0.4), which builds libopus from source with CMake and links it statically | BSD licence; about 128 kbps stereo sounds close to lossless; a few ms per frame; built-in packet-loss concealment. Measured on the Mac: about 1% of one core to encode ([M1](../ROADMAP.md#m1-audio-spike)) |
 | Transport | QUIC datagrams | See [Transport](#transport) |
 
-SonoBus isn't used. It targets multi-party music sessions and depends on JUCE, and its GPL-3.0 licence doesn't combine with this project's GPL-2.0-only. Its ideas (jitter buffering, Opus tuning) are reused, not its code.
+SonoBus targets multi-party music sessions and depends on JUCE. Crossglide implements the jitter buffering and Opus tuning independently.
 
 The work beyond the two libraries:
 
@@ -248,11 +248,11 @@ An ESP32-S3 plugged into the PC's USB port can appear as a keyboard, mouse or ev
 
 ## Licence and dependencies
 
-GPL-2.0-only for the whole project. It was chosen while Crossglide was planned as a Deskflow fork; no Deskflow code is in it now, so the licence is free to be reconsidered ([Open questions](#open-questions)). macOS 测试包随附锁定依赖的许可声明。公开分发前须解决 GPL-2.0-only 与 Apache-2.0 依赖的兼容问题。
+Crossglide's own code is licensed under [0BSD](../LICENSE). Each third-party component remains subject to its own license. The macOS package includes notices for the dependencies selected by the lockfile. Release review verifies the notice and source obligations of the actual distributed files.
 
 The macOS UI target uses the upstream Zed Industries `gpui` crate from crates.io. Cargo.lock pins 0.2.2. Default features are disabled. `font-kit` supplies Mac text rendering and `runtime_shaders` compiles the embedded Metal shader source at runtime, so source builds need no standalone Metal shader compiler. The native hint and accessory activation use objc2 0.6.4 with objc2-app-kit and objc2-foundation 0.3.2. The panel uses raw-window-handle 0.6.2 to expose both status lines to VoiceOver. Both targets use tray-icon 0.25.1. Windows uses tao 0.37.0. [GPUI 0.2.2 package and features](https://docs.rs/crate/gpui/0.2.2/features)
 
-GPUI 0.2.2 ships under Apache-2.0. Crossglide remains GPL-2.0-only. Developers can build and run the combined executable privately from source. Distributing a linked Mac binary requires resolving the incompatibility between these licenses, for example by obtaining an appropriate exception from the relevant rights holders. A local build, signature or archive of dependency notices does not grant that permission. [GNU license compatibility guidance](https://www.gnu.org/licenses/license-list.html#apache2)
+GPUI 0.2.2 is licensed under Apache-2.0. Developers can build and run the panel locally from source. When distributing the linked Mac app, include GPUI's Apache-2.0 license and applicable notices alongside the notices for the other linked dependencies. See the [macOS packaging guide](../packaging/macos/README.md#bundle-notices-and-binary-distribution).
 
 ## Decisions
 
@@ -261,7 +261,7 @@ GPUI 0.2.2 ships under Apache-2.0. Crossglide remains GPL-2.0-only. Developers c
 | Languages | Rust for all code except the Windows driver, which is C | Swift (Mac-only, needs a Swift ↔ Rust bridge, second UI) |
 | Deskflow | None of its code or protocol: keys, touch and switching are Crossglide's own, in Rust. It was vendored as a submodule until 2026-09-30, when nothing used it | Keeping its C++ core (a second language and build system, and its protocol can't carry touch frames); staying protocol-compatible (limits every new feature) |
 | UI | Shared Rust tray menu and agent state, GPUI on macOS, tao on Windows | Qt, Tauri (adds a web frontend) |
-| Licence | GPL-2.0-only；macOS 测试包收集依赖声明 | 公开发行前须解决与 Apache-2.0 依赖的兼容性 |
+| Licence | 0BSD for Crossglide's own code | Review the licenses and notices for the third-party components included in each release |
 | Transport | QUIC (`quinn`) over UDP: keys on a reliable stream, touch and audio as datagrams | Raw UDP (no encryption or reliable streams), TCP (head-of-line blocking) |
 | Audio | `cpal` + libopus, own jitter buffer | SonoBus (GPL-3.0, JUCE, built for multi-party) |
 | Touch capture | MultitouchSupport from Rust | `NSTouch` (only works while our window is focused) |
@@ -280,5 +280,4 @@ GPUI 0.2.2 ships under Apache-2.0. Crossglide remains GPL-2.0-only. Developers c
 - [x] Keep Deskflow's core? No: Crossglide is pure Rust, and the submodule was removed (2026-09-30); see [Decisions](#decisions).
 - [ ] Clipboard sharing: Deskflow's core would have provided it; now it needs building, or is left out.
 - [ ] ESP32 route: speak the Deskflow/Barrier protocol for existing firmware, or write firmware for Crossglide's own?
-- [ ] Licence: keep GPL-2.0-only now that no Deskflow code is in the project, or choose another?
 - [x] Order of work: audio first (PC → Mac), then Rust agent + UI with pairing → logs and config → MCP → touchpad (riskiest last). Touchpad was brought forward; see [ROADMAP.md](../ROADMAP.md).
