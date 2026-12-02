@@ -73,14 +73,27 @@ def require_exit(app):
         raise ValueError("Quit Crossglide and stop any installed receiver before applying or recovering")
 
 
-def start(app):
-    process = subprocess.Popen([executable(app)], cwd=app.parent, start_new_session=True,
+def start(app, *, candidate=False):
+    with tempfile.TemporaryDirectory() as tmp:
+        ready = Path(tmp) / "tray-ready" if candidate else None
+        launch(app, ready)
+
+
+def launch(app, ready):
+    env = os.environ.copy()
+    if ready is None:
+        # The restored installation may predate the preview bootstrap.
+        env.pop("CROSSGLIDE_PREVIEW_READY", None)
+    else:
+        env["CROSSGLIDE_PREVIEW_READY"] = str(ready)
+    process = subprocess.Popen([executable(app)], cwd=app.parent, env=env, start_new_session=True,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 20
         while process.poll() is None and time.monotonic() < deadline:
-            if process.pid in holders(tray_lock()) and process.pid in holders(executable(app)):
+            if ((ready is None or ready.is_file()) and process.pid in holders(tray_lock())
+                    and process.pid in holders(executable(app))):
                 time.sleep(2)
                 if process.poll() is None and process.pid in holders(tray_lock()):
                     return
@@ -170,7 +183,7 @@ class Transaction:
         self.save("applying")
         try:
             exchange(self.app, self.other)
-            start(self.app)
+            start(self.app, candidate=True)
         except Exception:
             self.recover()
             raise

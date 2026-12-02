@@ -46,11 +46,15 @@ def publisher(directory, installed, baseline):
                                lambda match: match[1] + version, lock.read_text()))
         paths = ["Cargo.toml", "Cargo.lock"]
         if index == 1:
-            # The signed Mach-O executes and exits during tray startup.
+            # Hold the actual singleton lock beyond the old two-second startup check.
             path = "crates/ui/src/main.rs"
             main = repo / path
-            main.write_text(main.read_text().replace(
-                "fn main() {", 'fn main() {\n    std::process::exit(73);', 1))
+            source = main.read_text()
+            before_logging = "    if let Err(e) = app::start_logging"
+            assert source.count(before_logging) == 1
+            main.write_text(source.replace(before_logging,
+                '    std::thread::sleep(Duration::from_secs(5));\n'
+                '    std::process::exit(73);\n' + before_logging))
             paths.append(path)
         if index == 2:
             path = "packaging/macos/package.py"

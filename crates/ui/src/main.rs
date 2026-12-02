@@ -408,6 +408,8 @@ fn run(mut agent: Agent, dir: PathBuf) -> ! {
         }
     });
 
+    #[cfg(target_os = "macos")]
+    let mut preview_ready = std::env::var_os("CROSSGLIDE_PREVIEW_READY");
     let mut tray: Option<Tray> = None;
     let mut hint_window = HintWindow::default();
     event_loop.run(move |event, target, control_flow| {
@@ -482,6 +484,14 @@ fn run(mut agent: Agent, dir: PathBuf) -> ! {
         agent.check();
         if let Some(tray) = &mut tray {
             tray.show(view(&agent));
+            // A configured tray has started its agent. An unpaired tray can show setup.
+            #[cfg(target_os = "macos")]
+            if agent.exited.is_none()
+                && let Some(path) = preview_ready.take()
+                && let Err(error) = File::create_new(path)
+            {
+                warn!("could not acknowledge preview startup: {error}");
+            }
         }
     })
 }

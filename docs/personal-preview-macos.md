@@ -32,7 +32,7 @@ python3 -I "$helper" --app "$app" apply-on-exit
 
 The command returns an error and leaves the preview staged if the executable is in use or a tray owns the configuration lock. P31 can call this entry point after the installed session has decided it is safe to exit. Recheck failures also leave the staged transaction available for inspection or cancellation.
 
-The helper rechecks the installed version and both bundle signatures, then exchanges the two directories atomically. It starts the executable at the original path and checks that its PID opens the installed executable and the tray lock and stays alive with the lock for two more seconds. Only then does it record the new version and remove the old bundle. Pairing keys, agent settings and the Start at login target stay in their existing locations.
+The helper rechecks the installed version and both bundle signatures, then exchanges the two directories atomically. It starts the executable at the original path with a fresh, private readiness-file path. The candidate creates that file after its event loop creates the menu bar item, runs agent startup and displays its first status. The helper also checks that the launched PID uses the installed executable and tray lock and stays alive with the lock for two more seconds. A candidate that exits early or misses the startup deadline triggers rollback. Only then does it record the new version and remove the old bundle. Pairing keys, agent settings and the Start at login target stay in their existing locations.
 
 ## Recover or cancel
 
@@ -40,6 +40,6 @@ The helper rechecks the installed version and both bundle signatures, then excha
 python3 -I "$helper" --app "$app" recover
 ```
 
-A failed launch triggers an immediate attempt to exchange the old app back and restart it. After an interruption, run `recover` with the original app path. If a replacement is still running, quit it safely and run recovery again. Recovery cancels an unapplied build, restores and starts the previous app for an uncommitted exchange, or finishes cleanup after a confirmed start. It can be repeated after another interruption. If recovery reports a changed installation or a restart error, retain the journal and staging directory. The tray's runtime log is in `~/Library/Application Support/crossglide/agent.log`.
+A failed launch triggers an immediate attempt to exchange the old app back and restart it. The previous working build can restart without readiness-file support. After an interruption, run `recover` with the original app path. If a replacement is still running, quit it safely and run recovery again. Recovery cancels an unapplied build, restores and starts the previous app for an uncommitted exchange, or finishes cleanup after a confirmed start. It can be repeated after another interruption. If recovery reports a changed installation or a restart error, retain the journal and staging directory. The tray's runtime log is in `~/Library/Application Support/crossglide/agent.log`.
 
 See the [isolated Mac upgrade and rollback record](personal-preview-macos-evidence.md) for the host exercise. Issue #40 tracks the owner's separately authorized preview.
