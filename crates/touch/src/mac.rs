@@ -441,18 +441,19 @@ impl TapInput {
     }
 }
 
+// Quartz timestamps use nanoseconds of system uptime.
+fn uptime_ns() -> u64 {
+    const CLOCK_UPTIME_RAW: u32 = 8;
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock: u32) -> u64;
+    }
+    unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+}
+
 impl Shared {
     pub fn attach(&self, input: &Arc<TapInput>) {
-        // Quartz events carry nanoseconds of system uptime, including the ones
-        // already waiting in the event tap queue while capture was stopped.
-        const CLOCK_UPTIME_RAW: u32 = 8;
-        unsafe extern "C" {
-            fn clock_gettime_nsec_np(clock: u32) -> u64;
-        }
         let mut current = self.input.lock().unwrap();
-        *current = (Arc::downgrade(input), unsafe {
-            clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        });
+        *current = (Arc::downgrade(input), uptime_ns());
     }
 
     fn input(&self) -> Option<(Arc<TapInput>, u64)> {
@@ -657,6 +658,7 @@ impl QuartzEdge {
                 at: CgPoint,
                 button: u32,
             ) -> CgEvent;
+            fn CGEventSetTimestamp(event: CgEvent, timestamp: u64);
             fn CGEventSetIntegerValueField(event: CgEvent, field: u32, value: i64);
         }
         let at = CgPoint {
@@ -665,7 +667,11 @@ impl QuartzEdge {
         };
         let event = unsafe { CGEventCreateMouseEvent(ptr::null(), event::MOVED, at, 0) };
         assert!(!event.is_null());
-        unsafe { CGEventSetIntegerValueField(event, field::MOUSE_DELTA_X, -1) };
+        // Quartz normally stamps a mouse event on delivery to the tap.
+        unsafe {
+            CGEventSetTimestamp(event, uptime_ns());
+            CGEventSetIntegerValueField(event, field::MOUSE_DELTA_X, -1);
+        }
         Self { event, display }
     }
 

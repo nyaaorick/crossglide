@@ -680,7 +680,14 @@ mod tests {
         h: 900.0,
     };
 
+    struct DelayedEdge {
+        selected: oneshot::Sender<()>,
+        resume: std::sync::mpsc::Receiver<()>,
+        delivered: oneshot::Sender<bool>,
+    }
+
     struct TestCapture {
+        delayed_edge: Arc<Mutex<Option<DelayedEdge>>>,
         destination: Mutex<Option<FrameDestination>>,
         input: Arc<TapInput>,
         tap: mpsc::UnboundedSender<TapEvent>,
@@ -744,12 +751,23 @@ mod tests {
                     if !allowed.load(SeqCst) {
                         return Err("触控板暂不可用".into());
                     }
+                    let delayed_edge: Arc<Mutex<Option<DelayedEdge>>> = Arc::default();
+                    let delay = delayed_edge.clone();
                     let sink = events.clone();
                     let input = TapInput::new(move |event| {
-                        let _ = sink.send(event);
+                        if let Some(delay) = delay.lock().unwrap().take() {
+                            assert!(matches!(event, TapEvent::Edge { .. }));
+                            let _ = delay.selected.send(());
+                            if delay.resume.recv().is_ok() {
+                                let _ = delay.delivered.send(sink.send(event).is_ok());
+                            }
+                        } else {
+                            let _ = sink.send(event);
+                        }
                     });
                     tap_shared.attach(&input);
                     let capture = Arc::new(TestCapture {
+                        delayed_edge,
                         input,
                         destination: Mutex::default(),
                         tap: events,
@@ -1199,13 +1217,43 @@ mod tests {
         let pressed = peer.press_input(1).await;
         let old_packet = peer.capture_packet(&peer.capture, &pressed).await;
         mac.allow_open.store(false, SeqCst);
-        peer.capture.running.store(false, SeqCst);
+        // 先中断采集使输入归还，但旧句柄仍在监听，随后模拟设备永久停止。
+        peer.capture.available.store(false, SeqCst);
         assert_eq!(peer.handle(Request::TouchLeave).await, Response::Ok);
         wait_owner(&mut owner, InputOwner::Mac).await;
         peer.assert_released(pressed.clone());
         assert!(!peer.capture.active.load(SeqCst));
         assert_eq!(*hint.borrow(), None);
-        assert!(request_owner(OwnerTarget::Windows).await.is_err());
+
+        let (selected, reached) = oneshot::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        let (delivered, delivery) = oneshot::channel();
+        *peer.capture.delayed_edge.lock().unwrap() = Some(DelayedEdge {
+            selected,
+            resume: paused,
+            delivered,
+        });
+        let shared = mac.shared.clone();
+        let callback =
+            tokio::task::spawn_blocking(move || QuartzEdge::left(DISPLAY).deliver(shared));
+        timeout(Duration::from_secs(2), reached)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(peer.capture.input.switching.load(SeqCst));
+        peer.capture.running.store(false, SeqCst);
+        // 等到打开失败的重试分支正在服务，才重新允许打开。
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let error = request_owner(OwnerTarget::Windows).await.unwrap_err();
+                if error.to_string() == "触控板暂不可用" {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         let (reply, answer) = oneshot::channel();
         peer.mac_handler
             .send((
@@ -1228,7 +1276,9 @@ mod tests {
             .unwrap();
         let replacement = mac.opened.borrow_and_update().clone().unwrap();
         // 旧回调在设置 switching 后暂停，等新句柄就绪才继续投递。
-        assert!(peer.tap.send(push).is_err());
+        resume.send(()).unwrap();
+        callback.await.unwrap();
+        assert!(!delivery.await.unwrap(), "迟到回调应该投向已关闭的旧队列");
         queued_edge.deliver(mac.shared.clone());
         assert!(!replacement.input.switching.load(SeqCst));
         assert_eq!(*owner.borrow(), InputOwner::Mac);
