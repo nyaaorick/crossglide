@@ -1,4 +1,3 @@
-// GitHub Actions scope control for #29.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::thread;
