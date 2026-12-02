@@ -1,0 +1,236 @@
+"""Exercise the Windows preview transaction on a temporary per-user installation."""
+
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trust"))
+from preview_source import Source
+from preview import Preview
+
+
+TARGET = "x86_64-pc-windows-msvc"
+UPGRADE_CODE = "A8132CED-9A3B-417D-8A2D-7F701079F952"
+REJECTED = (ValueError, RuntimeError, OSError)
+
+
+class PowerLoss(BaseException):
+    """Bypass normal exception handling, as if the helper had stopped."""
+
+
+class Desktop:
+    def __init__(self, exe):
+        self.exe = exe
+        exe.parent.mkdir(parents=True)
+        self.running = False
+        self.login = None
+        self.fail_start = None
+        self.interrupt_install = None
+        self.events = []
+
+    def host_check(self):
+        pass
+
+    def installed_version(self):
+        return self.exe.read_text() if self.exe.exists() else "uninstalled"
+
+    def wait_for_exit(self):
+        self.events.append(("wait", self.installed_version()))
+        self.running = False
+
+    def install(self, msi):
+        if self.running:
+            raise AssertionError("MSI ran before the installed tray exited")
+        version = msi.read_text()
+        self.events.append(("install", version))
+        self.exe.write_text(version)
+        if version == self.interrupt_install:
+            raise PowerLoss()
+
+    def uninstall(self, msi):
+        if self.running or msi.read_text() != self.installed_version():
+            raise AssertionError("Attempted to remove a running or unrelated product")
+        self.events.append(("uninstall", self.installed_version()))
+        self.exe.unlink()
+        self.login = None
+
+    def start(self):
+        version = self.installed_version()
+        self.events.append(("start", version))
+        if version == "uninstalled":
+            raise AssertionError("No installed tray")
+        if version == self.fail_start:
+            raise RuntimeError("Tray exited during startup")
+        self.running = True
+
+    def read_login(self):
+        return self.login
+
+    def restore_login(self, value):
+        self.login = value
+
+
+class PreviewTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        local = self.home / "Local"
+        roaming = self.home / "Roaming"
+        self.enterContext(patch.dict(os.environ, LOCALAPPDATA=str(local), APPDATA=str(roaming)))
+        self.root = local / "CrossglidePreview"
+        self.root.mkdir(parents=True)
+        self.marker = self.root / "installed-version"
+        self.marker.write_text("uninstalled\n", encoding="ascii")
+        self.native = Desktop(local / "Crossglide" / "crossglide.exe")
+        self.files = {
+            roaming / "crossglide" / "agent.toml": b'peer_fingerprint = "paired"\n',
+            roaming / "crossglide" / "cert.pem": b"existing certificate",
+            roaming / "crossglide" / "key.pem": b"existing private key",
+            self.home / "Program Files" / "Crossglide" / "driver" / "driver.cat": b"installed catalog",
+        }
+        for path, data in self.files.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        self.builds = []
+        self.bad_fields = {}
+        self.preview = self.controller()
+
+    def controller(self):
+        return Preview(self.root, self.native, self.verify, self.build)
+
+    @contextmanager
+    def verify(self, version):
+        with tempfile.TemporaryDirectory(dir=self.home) as directory:
+            commit = hashlib.sha1(version.encode()).hexdigest()
+            yield Source(Path(directory), version, TARGET, commit)
+
+    def build(self, source):
+        self.builds.append(source.version)
+        output = source.checkout / "target" / "package-windows"
+        output.mkdir(parents=True)
+        package = output / f"Crossglide-{source.version}-windows-x86_64.msi"
+        package.write_text(source.version, encoding="ascii")
+        manifest = dict(version=source.version, target=TARGET, architecture="x86_64",
+                        upgrade_code=UPGRADE_CODE, file=package.name,
+                        sha256=hashlib.sha256(package.read_bytes()).hexdigest())
+        manifest.update(self.bad_fields)
+        metadata = package.with_suffix(".json")
+        metadata.write_text(json.dumps(manifest))
+        return metadata
+
+    def assert_installed(self, version):
+        self.assertEqual(self.native.installed_version(), version)
+        self.assertEqual(self.marker.read_text().strip(), version)
+        for path, data in self.files.items():
+            self.assertEqual(path.read_bytes(), data)
+
+    def baseline(self):
+        self.preview.prepare("0.1.9")
+        self.preview.apply_on_exit()
+        self.assert_installed("0.1.9")
+        self.assertIsNone(self.native.login)
+        self.native.login = f'"{self.native.exe}"'
+        self.native.events.clear()
+
+    def test_stage_while_running_and_apply_after_exit(self):
+        self.baseline()
+        self.preview.prepare("0.1.10")
+        self.assert_installed("0.1.9")
+        self.assertTrue(self.native.running)
+        self.assertEqual(self.native.events, [])
+        self.controller().apply_on_exit()
+        self.assert_installed("0.1.10")
+        self.assertTrue(self.native.running)
+        self.assertEqual(self.native.events, [("wait", "0.1.9"), ("install", "0.1.10"),
+                                              ("start", "0.1.10")])
+        self.assertEqual(self.native.login, f'"{self.native.exe}"')
+        self.assertEqual(self.builds, ["0.1.9", "0.1.10"])
+
+    def test_rejected_verification_never_builds_or_replaces_stage(self):
+        self.baseline()
+        self.preview.prepare("0.1.10")
+
+        def rejected(version):
+            raise ValueError("Invalid owner signature")
+
+        with self.assertRaises(ValueError):
+            Preview(self.root, self.native, rejected, self.build).prepare("0.1.11")
+        self.preview.apply_on_exit()
+        self.assert_installed("0.1.10")
+        self.assertEqual(self.builds, ["0.1.9", "0.1.10"])
+
+    def test_reject_manifest_mismatch_before_staging(self):
+        for field, value in (("version", "1.0.0"), ("target", "aarch64-apple-darwin"),
+                             ("architecture", "arm64"), ("upgrade_code", "another product"),
+                             ("file", "../other.msi"), ("sha256", "0" * 64)):
+            with self.subTest(field=field):
+                self.bad_fields = {field: value}
+                with self.assertRaises(REJECTED):
+                    self.preview.prepare("0.1.9")
+                self.assert_installed("uninstalled")
+                self.assertEqual(self.native.events, [])
+                self.assertEqual(list(self.root.rglob("*.msi")), [])
+
+    def test_downgrade_and_unmanaged_installation(self):
+        self.baseline()
+        for version in ("0.1.8", "0.1.9"):
+            with self.subTest(version=version), self.assertRaises(REJECTED):
+                self.preview.prepare(version)
+        self.assert_installed("0.1.9")
+        self.native.exe.write_text("2.0.0")
+        with self.assertRaises(REJECTED):
+            self.preview.prepare("0.1.10")
+        self.assertEqual(self.native.events, [])
+
+    def test_tampered_stage_cannot_replace_installed_tray(self):
+        self.baseline()
+        self.preview.prepare("0.1.10")
+        staged, = [p for p in self.root.rglob("*.msi") if p.read_text() == "0.1.10"]
+        staged.write_text("tampered")
+        with self.assertRaises(REJECTED):
+            self.preview.apply_on_exit()
+        self.assert_installed("0.1.9")
+        self.assertNotIn(("install", "tampered"), self.native.events)
+
+    def test_early_exit_reinstalls_and_starts_previous_product(self):
+        self.baseline()
+        self.native.fail_start = "0.1.10"
+        self.preview.prepare("0.1.10")
+        with self.assertRaises(REJECTED):
+            self.preview.apply_on_exit()
+        self.assert_installed("0.1.9")
+        self.assertTrue(self.native.running)
+        self.assertEqual(self.native.events[-1], ("start", "0.1.9"))
+        self.assertEqual(self.native.login, f'"{self.native.exe}"')
+
+    def test_recover_after_msi_commits_before_startup(self):
+        self.baseline()
+        self.preview.prepare("0.1.10")
+        self.native.interrupt_install = "0.1.10"
+        with self.assertRaises(PowerLoss):
+            self.preview.apply_on_exit()
+        self.assertEqual(self.native.installed_version(), "0.1.10")
+        self.assertEqual(self.marker.read_text().strip(), "0.1.9")
+        self.controller().recover()
+        self.assert_installed("0.1.9")
+        self.assertTrue(self.native.running)
+        self.assertEqual(self.native.login, f'"{self.native.exe}"')
+
+    def test_failed_bootstrap_restores_empty_installation(self):
+        self.native.fail_start = "0.1.9"
+        self.preview.prepare("0.1.9")
+        with self.assertRaises(REJECTED):
+            self.preview.apply_on_exit()
+        self.assert_installed("uninstalled")
+        self.assertIsNone(self.native.login)
+
+
+if __name__ == "__main__":
+    unittest.main()
