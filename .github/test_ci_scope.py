@@ -1,3 +1,4 @@
+import os
 import runpy
 import subprocess
 import tempfile
@@ -73,41 +74,84 @@ class ScopeTests(unittest.TestCase):
 
 
 class PackageScopeTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(temp.cleanup)
+        self.base, self.head = (Path(temp.name) / name for name in ("base", "head"))
+        for checkout in (self.base, self.head):
+            checkout.mkdir()
+            (checkout / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["app", "middle", "leaf", "other"]\nresolver = "2"\n'
+                '[workspace.dependencies]\nleaf = {path = "leaf"}')
+            for name, dep in (("app", "middle"), ("middle", "leaf"),
+                              ("leaf", None), ("other", None)):
+                crate = checkout / name
+                (crate / "src").mkdir(parents=True)
+                (crate / "src/lib.rs").touch()
+                manifest = f'[package]\nname = "{name}"\nversion = "0.1.0"\n[features]\nextra = []\n'
+                if dep == "leaf":
+                    manifest += "[dependencies]\nleaf.workspace = true"
+                elif dep:
+                    manifest += f'[dependencies]\n{dep} = {{path = "../{dep}"}}'
+                (crate / "Cargo.toml").write_text(manifest)
+            subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=checkout, check=True)
+
+    def changed(self, *paths, target="x86_64-pc-windows-msvc"):
+        return scope["package_changed"](paths, self.base, self.head, target,
+                                        ["app"], ["packaging/windows"])
+
     def test_target_build_inputs(self):
-        with tempfile.TemporaryDirectory() as directory:
-            base, head = (Path(directory) / name for name in ("base", "head"))
-            for checkout in (base, head):
-                checkout.mkdir()
-                (checkout / "Cargo.toml").write_text(
-                    '[workspace]\nmembers = ["app", "middle", "leaf", "other"]\nresolver = "2"\n'
-                    '[workspace.dependencies]\nleaf = {path = "leaf"}')
-                for name, dep in (("app", "middle"), ("middle", "leaf"),
-                                  ("leaf", None), ("other", None)):
-                    crate = checkout / name
-                    (crate / "src").mkdir(parents=True)
-                    (crate / "src/lib.rs").touch()
-                    manifest = f'[package]\nname = "{name}"\nversion = "0.1.0"\n[features]\nextra = []\n'
-                    if dep == "leaf":
-                        manifest += "[dependencies]\nleaf.workspace = true"
-                    elif dep:
-                        manifest += f'[dependencies]\n{dep} = {{path = "../{dep}"}}'
-                    (crate / "Cargo.toml").write_text(manifest)
-                subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=checkout, check=True)
+        self.assertFalse(self.changed("Cargo.lock", "other/src/lib.rs", "app/README.md"))
+        self.assertTrue(self.changed(".cargo/config.toml"))
+        self.assertTrue(self.changed("leaf/src/lib.rs"))
+        (self.head / "leaf/build.rs").touch()
+        self.assertTrue(self.changed("leaf/build.rs"))
+        (self.head / "leaf/build.rs").unlink()
+        manifest = self.head / "Cargo.toml"
+        manifest.write_text(manifest.read_text().replace('path = "leaf"',
+                                                         'path = "leaf", features = ["extra"]'))
+        self.assertTrue(self.changed("Cargo.toml"))
 
-            def changed(*paths):
-                return scope["package_changed"](paths, base, head, "x86_64-pc-windows-msvc",
-                                                ["app"], ["packaging/windows"])
+    def test_manifest_inputs(self):
+        for checkout in (self.base, self.head):
+            manifest = checkout / "app/Cargo.toml"
+            with manifest.open("a") as stream:
+                stream.write("""\n[target.'cfg(target_os = "macos")'.dependencies]\n""")
+                optional = ", optional = true" if checkout == self.head else ""
+                stream.write(f'other = {{path = "../other"{optional}}}\n')
+            subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=checkout, check=True)
+        self.assertFalse(self.changed("app/Cargo.toml", "Cargo.lock"))
+        self.assertTrue(self.changed("app/Cargo.toml", target="aarch64-apple-darwin"))
+        manifest = self.head / "app/Cargo.toml"
+        manifest.write_text(manifest.read_text().replace("[package]", '[package]\nedition = "2024"'))
+        self.assertTrue(self.changed("app/Cargo.toml"))
 
-            self.assertFalse(changed("Cargo.lock", "other/src/lib.rs", "app/README.md"))
-            self.assertTrue(changed(".cargo/config.toml"))
-            self.assertTrue(changed("leaf/src/lib.rs"))
-            (head / "leaf/build.rs").touch()
-            self.assertTrue(changed("leaf/build.rs"))
-            (head / "leaf/build.rs").unlink()
-            manifest = head / "Cargo.toml"
-            manifest.write_text(manifest.read_text().replace('path = "leaf"',
-                                                             'path = "leaf", features = ["extra"]'))
-            self.assertTrue(changed("Cargo.toml"))
+    def test_dependency_rename(self):
+        manifest = self.head / "app/Cargo.toml"
+        manifest.write_text(manifest.read_text().replace(
+            'middle = {path', 'renamed = {package = "middle", path'))
+        self.assertTrue(self.changed("app/Cargo.toml"))
+
+    def test_dependency_added_on_base(self):
+        # PR 只改 other 的源码。基线前进后，安装版开始依赖 other。
+        self.assertFalse(self.changed("other/src/lib.rs"))
+        for checkout in (self.base, self.head):
+            with (checkout / "app/Cargo.toml").open("a") as stream:
+                stream.write('\nother = {path = "../other"}\n')
+            subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=checkout, check=True)
+        self.assertTrue(self.changed("other/src/lib.rs"))
+
+    def test_proc_macro_host_dependencies(self):
+        for checkout in (self.base, self.head):
+            manifest = checkout / "middle/Cargo.toml"
+            manifest.write_text(manifest.read_text().replace("[dependencies]", """[lib]
+proc-macro = true
+[target.'cfg(windows)'.dependencies]
+other = {path = "../other"}
+[target.'cfg(not(windows))'.dependencies]"""))
+            subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=checkout, check=True)
+        self.assertEqual(self.changed("other/src/lib.rs"), os.name == "nt")
+        self.assertEqual(self.changed("leaf/src/lib.rs"), os.name != "nt")
 
 
 if __name__ == "__main__":

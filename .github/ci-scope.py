@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 MAC = "macos-latest"
@@ -72,19 +73,52 @@ def select(paths, metadata):
 
 
 def build_graph(directory, target, roots):
+    # Cargo 按当前宿主解析过程宏和构建依赖；调用方须在打包宿主运行。
     graphs = []
     local = set()
     for root in roots:
         tree = subprocess.check_output([
             "cargo", "tree", "--locked", "--target", target, "-p", root,
             "--edges", "normal,build,features", "--format", "{p}|{f}",
-        ], cwd=directory, text=True)
-        prefix = str(directory.resolve()) + "/"
+        ], cwd=directory, encoding="utf-8").replace(os.sep, "/")
+        prefix = directory.resolve().as_posix() + "/"
         for path in re.findall(r" \(([^\n]+?)\)\|", tree):
             if path.startswith(prefix):
                 local.add(path[len(prefix):] + "/")
         graphs.append(tree.replace(prefix, "./"))
     return graphs, local
+
+
+def manifest_settings(path):
+    # Cargo 图记录解析后的依赖和 feature；edition、构建脚本、bin 等另行比较。
+    with path.open("rb") as stream:
+        data = tomllib.load(stream)
+    for key in ("dependencies", "build-dependencies", "dev-dependencies", "target", "features"):
+        data.pop(key, None)
+    for key in ("dependencies", "members", "exclude", "default-members"):
+        data.get("workspace", {}).pop(key, None)
+    return data
+
+
+def dependency_aliases(directory, target, local_dirs):
+    # cargo tree 打印包名，编译时传给 --extern 的依赖别名要从解析结果读取。
+    metadata = json.loads(subprocess.check_output([
+        "cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target,
+    ], cwd=directory))
+    directories = {directory.resolve() / d for d in local_dirs}
+    local = {package["id"]: package["name"] for package in metadata["packages"]
+             if Path(package["manifest_path"]).parent in directories}
+    names = {package["id"]: package["name"] for package in metadata["packages"]}
+    aliases = set()
+    for node in metadata["resolve"]["nodes"]:
+        if node["id"] in local:
+            for dep in node["deps"]:
+                name = names[dep["pkg"]]
+                if dep["name"] != name.replace("-", "_") and any(
+                    kind["kind"] != "dev" for kind in dep["dep_kinds"]
+                ):
+                    aliases.add((local[node["id"]], dep["name"], name))
+    return aliases
 
 
 def package_changed(paths, base, head, target, roots, inputs):
@@ -99,22 +133,22 @@ def package_changed(paths, base, head, target, roots, inputs):
            or any(p == i or p.startswith(i.rstrip("/") + "/") for i in inputs)
            for p in paths):
         return True
-    if "Cargo.toml" in paths:
-        # 图比较覆盖依赖声明和成员变化；profile、继承版本等仍影响编译。
-        import tomllib
-
-        def settings(directory):
-            data = tomllib.loads((directory / "Cargo.toml").read_text())
-            for key in ("dependencies", "members", "exclude", "default-members"):
-                data.get("workspace", {}).pop(key, None)
-            return data
-
-        if settings(base) != settings(head):
-            return True
     before, old_dirs = build_graph(base, target, roots)
     after, new_dirs = build_graph(head, target, roots)
+    if before != after:
+        return True
     directories = tuple(old_dirs | new_dirs)
-    return before != after or any(p.startswith(directories) for p in paths)
+    manifests = {"Cargo.toml", *(d + "Cargo.toml" for d in directories)}
+    for path in paths:
+        if path in manifests:
+            if manifest_settings(base / path) != manifest_settings(head / path):
+                return True
+        elif path.startswith(directories):
+            return True
+    if manifests.intersection(paths):
+        # workspace 清单也可以为成员提供继承的依赖别名。
+        return dependency_aliases(base, target, old_dirs) != dependency_aliases(head, target, new_dirs)
+    return False
 
 
 if __name__ == "__main__":
