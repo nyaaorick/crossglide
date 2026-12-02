@@ -55,7 +55,9 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use std::ffi::OsStr;
     use std::fs;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
 
     use anyhow::{Context, Result};
@@ -124,13 +126,13 @@ mod platform {
         }
         let exe = super::exe()?;
         if bundle(&exe).is_none() {
-            // 调试时只刷新旧版登录副本，保留安装版已登记的路径。
+            // 源码启动时保留已安装的应用，旧路径或损坏的登录项由当前构建修复。
             let target = std::process::Command::new("/usr/bin/plutil")
                 .args(["-extract", "ProgramArguments.0", "raw", "-n", "-o", "-"])
                 .arg(plist()?)
                 .output()?;
-            anyhow::ensure!(target.status.success(), "can't read Start at login target");
-            if target.stdout != source_copy()?.as_os_str().as_encoded_bytes() {
+            let registered = Path::new(OsStr::from_bytes(&target.stdout));
+            if target.status.success() && bundle(registered).is_some() && registered.is_file() {
                 return Ok(());
             }
         }
@@ -211,6 +213,34 @@ mod platform {
                 set(false).unwrap();
             } else {
                 enable(&exe).unwrap();
+            }
+        }
+
+        #[test]
+        #[ignore = "需要测试安装目录"]
+        fn repair_source_login() {
+            let home = PathBuf::from(std::env::var_os("CROSSGLIDE_TEST_HOME").unwrap());
+            assert_eq!(dirs::home_dir().unwrap(), home);
+            let path = plist().unwrap();
+            let installed = fs::read(&path).unwrap();
+            let copy = source_copy().unwrap();
+            refresh().unwrap();
+            assert_eq!(fs::read(&path).unwrap(), installed);
+            assert!(!copy.exists());
+
+            let old = home.join("old/Library/Application Support/crossglide/crossglide");
+            set_plist(&old).unwrap();
+            for broken in [fs::read(&path).unwrap(), Vec::new()] {
+                fs::write(&path, broken).unwrap();
+                refresh().unwrap();
+                let repaired = fs::read(&path).unwrap();
+                set_plist(&copy).unwrap();
+                assert_eq!(repaired, fs::read(&path).unwrap());
+                assert_eq!(
+                    fs::read(&copy).unwrap(),
+                    fs::read(super::super::exe().unwrap()).unwrap()
+                );
+                fs::remove_file(&copy).unwrap();
             }
         }
 

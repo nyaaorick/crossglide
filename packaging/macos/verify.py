@@ -142,6 +142,7 @@ def verify(directory):
             wait(lambda: all("connected to " in app.log() for app in (mac, peer)))
             print("登录启动成功，双方均已建立配对连接", flush=True)
         wait(lambda: not mac.pid())
+        run(test_bin, "--ignored", "--exact", "autostart::platform::tests::repair_source_login", env=env)
         run(*toggle, env=env)
         assert not mac.plist.exists()
     assert not Path(work).exists()

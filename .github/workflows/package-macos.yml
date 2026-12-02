@@ -3,6 +3,19 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      handoff:
+        description: 使用调用方密钥交接公开仓库的 ZIP
+        type: boolean
+        default: true
+    secrets:
+      package_key:
+        description: 获授权的下游作业用于解密 ZIP 的单行随机口令
+        required: false
+    outputs:
+      artifact_id:
+        description: 已验收的 macOS 测试产物 ID
+        value: ${{ jobs.package.outputs.artifact_id }}
 
 permissions:
   contents: read
@@ -10,6 +23,8 @@ permissions:
 jobs:
   package:
     runs-on: macos-latest
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -20,12 +35,20 @@ jobs:
         run: |
           git rev-parse HEAD
           python3 packaging/macos/package.py
-      - name: 限制作业外访问公开仓库的测试包
+      - name: 加密公开仓库的测试包
         if: github.event.repository.private != true
         working-directory: target/package-macos
+        env:
+          HANDOFF: ${{ inputs.handoff }}
+          PACKAGE_KEY: ${{ inputs.handoff && secrets.package_key || '' }}
         run: |
           umask 077
-          openssl rand -hex 32 > "$RUNNER_TEMP/package-key"
+          if [[ "$HANDOFF" == true ]]; then
+            : "${PACKAGE_KEY:?交接公开仓库的 ZIP 需要 package_key}"
+            printf '%s\n' "$PACKAGE_KEY" > "$RUNNER_TEMP/package-key"
+          else
+            openssl rand -hex 32 > "$RUNNER_TEMP/package-key"
+          fi
           for archive in *.zip; do
             openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/package-key" -in "$archive" -out "$archive.enc"
             rm "$archive"
