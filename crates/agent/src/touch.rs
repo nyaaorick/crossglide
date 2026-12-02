@@ -4,7 +4,8 @@
 //! `[touch] edges` or pressing the hotkey moves control to the PC; pushing through the PC's
 //! opposite edge, or the hotkey again, brings it back.
 
-use std::sync::{LazyLock, OnceLock};
+use std::io;
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use crossglide_touch::edge::{Edge, Rect};
 use crossglide_touch::keymap::{CommandKey, Hotkey};
@@ -40,6 +41,56 @@ pub enum OwnerTarget {
 
 static OWNER: LazyLock<watch::Sender<InputOwner>> =
     LazyLock::new(|| watch::Sender::new(InputOwner::Mac));
+
+#[derive(PartialEq, Eq)]
+enum Activity {
+    Idle,
+    Handoff,
+    Exiting,
+}
+
+static ACTIVITY: Mutex<Activity> = Mutex::new(Activity::Idle);
+
+// Held from handoff admission through local input release, including a pending TouchEnter.
+struct HandoffPermit<'a>(&'a Mutex<Activity>);
+
+impl<'a> HandoffPermit<'a> {
+    fn acquire(activity: &'a Mutex<Activity>) -> Option<Self> {
+        let mut state = activity.lock().unwrap();
+        if *state != Activity::Idle {
+            return None;
+        }
+        *state = Activity::Handoff;
+        Some(Self(activity))
+    }
+}
+
+impl Drop for HandoffPermit<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = Activity::Idle;
+    }
+}
+
+/// A preliminary check before starting an update helper.
+pub fn update_idle() -> bool {
+    *ACTIVITY.lock().unwrap() == Activity::Idle
+}
+
+/// Commit tray exit while handoffs are excluded. A failed launch reopens admission.
+pub fn with_idle_update_exit(launch: impl FnOnce() -> io::Result<()>) -> io::Result<bool> {
+    ACTIVITY.lock().unwrap().exit(launch)
+}
+
+impl Activity {
+    fn exit(&mut self, launch: impl FnOnce() -> io::Result<()>) -> io::Result<bool> {
+        if *self != Self::Idle {
+            return Ok(false);
+        }
+        launch()?;
+        *self = Self::Exiting;
+        Ok(true)
+    }
+}
 
 /// 订阅 Mac 会话的输入归属。未连接或未配置边缘时也可读取当前值。
 pub fn subscribe_owner() -> watch::Receiver<InputOwner> {
@@ -149,3 +200,33 @@ mod pc;
 
 #[cfg(windows)]
 pub use pc::injection_active;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handoff_and_update_exit_exclude_each_other() {
+        let activity = Mutex::new(Activity::Idle);
+        let handoff = HandoffPermit::acquire(&activity).unwrap();
+        assert!(!activity.lock().unwrap().exit(|| panic!("busy")).unwrap());
+        drop(handoff);
+        assert!(
+            activity
+                .lock()
+                .unwrap()
+                .exit(|| Err(io::Error::other("launch failed")))
+                .is_err()
+        );
+        drop(HandoffPermit::acquire(&activity).unwrap());
+        assert!(activity.lock().unwrap().exit(|| Ok(())).unwrap());
+        assert!(HandoffPermit::acquire(&activity).is_none());
+        assert!(
+            !activity
+                .lock()
+                .unwrap()
+                .exit(|| panic!("already exiting"))
+                .unwrap()
+        );
+    }
+}

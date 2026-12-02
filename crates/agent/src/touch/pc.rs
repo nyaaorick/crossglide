@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,8 +9,8 @@ use tokio::sync::mpsc;
 use tokio_util::bytes::Bytes;
 use tracing::{info, warn};
 
-use super::Session;
 use super::injection::{EdgeReturn, InjectedInput, Injection, InjectionSession, InputOutput};
+use super::{ACTIVITY, Activity, HandoffPermit, Session};
 use crate::audio::AbortOnDrop;
 use crate::control::Handled;
 use crate::proto::Response;
@@ -22,12 +21,9 @@ const STALE: Duration = Duration::from_millis(250);
 /// How long the monitor layout is trusted before it's read again.
 const DISPLAYS_FOR: Duration = Duration::from_secs(1);
 
-// 在最后一个按键和触点释放后才允许新会话接管。
-static INJECTING: AtomicBool = AtomicBool::new(false);
-
 /// Windows 是否正在接收 Mac 输入，包括释放已按下的按键和触点的时间。
 pub fn injection_active() -> bool {
-    INJECTING.load(Ordering::Acquire)
+    *ACTIVITY.lock().unwrap() == Activity::Handoff
 }
 
 enum Input {
@@ -129,7 +125,7 @@ struct WindowsOutput {
 
 struct Injector {
     input: InjectedInput<WindowsOutput>,
-    active: bool,
+    active: Option<HandoffPermit<'static>>,
     detector: ReturnDetector,
     displays: Vec<Rect>,
     displays_read: Option<Instant>,
@@ -150,7 +146,7 @@ impl Injector {
                 keyboard: Keyboard::default(),
                 write_failed: false,
             }),
-            active: false,
+            active: None,
             detector: ReturnDetector::default(),
             displays: Vec::new(),
             displays_read: None,
@@ -159,15 +155,15 @@ impl Injector {
     }
 
     fn activate(&mut self, entry: Option<(Edge, f64)>, returns: Vec<Edge>) -> Response {
-        if self.active {
+        if self.active.is_some() {
             return Response::Ok;
         }
-        if INJECTING.swap(true, Ordering::AcqRel) {
+        let Some(permit) = HandoffPermit::acquire(&ACTIVITY) else {
             return Response::Error {
-                message: "another touch session is active".into(),
+                message: "another touch session is active or the tray is exiting".into(),
             };
-        }
-        self.active = true;
+        };
+        self.active = Some(permit);
         self.detector = ReturnDetector::new(returns);
         if let Some((edge, along)) = entry {
             win::place_pointer(edge, along);
@@ -229,15 +225,13 @@ impl Injection for Injector {
     }
 
     fn leave(&mut self) {
-        if self.active {
+        if let Some(_permit) = self.active.take() {
             self.input.release();
-            self.active = false;
-            INJECTING.store(false, Ordering::Release);
         }
     }
 
     fn key(&mut self, code: u16, down: bool) {
-        if !self.active {
+        if self.active.is_none() {
             return;
         }
         match self.input.output.keyboard.key(code, down) {
@@ -267,6 +261,7 @@ mod tests {
         assert!(matches!(first.activate(None, vec![]), Response::Ok));
         assert!(matches!(first.activate(None, vec![]), Response::Ok));
         assert!(injection_active());
+        assert!(!crate::touch::with_idle_update_exit(|| panic!("injecting")).unwrap());
         assert!(matches!(
             next.activate(None, vec![]),
             Response::Error { .. }
@@ -283,6 +278,7 @@ mod tests {
         let _queued = first.edge_return(Edge::Right, 0.5);
         assert!(first.device.input.last.is_none());
         assert!(!injection_active());
+        assert!(crate::touch::update_idle());
         assert!(matches!(next.activate(None, vec![]), Response::Ok));
         drop(first);
         assert!(injection_active());
