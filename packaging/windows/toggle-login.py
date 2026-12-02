@@ -10,7 +10,7 @@ import win32gui
 import win32gui_struct
 import win32process
 from pywinauto import Desktop, mouse
-from pywinauto.win32functions import GetGUIThreadInfo, GetMenuBarInfo
+from pywinauto.win32functions import GetGUIThreadInfo, GetMenuBarInfo, GetMenuItemRect
 from pywinauto.win32structures import GUITHREADINFO, MENUBARINFO
 
 
@@ -130,8 +130,14 @@ def select_login(tray, thread, pid):
                 raise RuntimeError(f"Start at login is disabled: {snapshot}")
             # Use the rectangle of the item we just read from the active HMENU.
             # Windows delivers its WM_COMMAND to the tray's muda subclass.
-            left, top, right, bottom = win32gui.GetMenuItemRect(0, hmenu, index)
-            point = ((left + right) // 2, (top + bottom) // 2)
+            rect = wintypes.RECT()
+            if not GetMenuItemRect(0, hmenu, index, ctypes.byref(rect)):
+                observations.add(f"GetMenuItemRect failed for item {index} on popup {popup}")
+                continue
+            if rect.right <= rect.left or rect.bottom <= rect.top:
+                observations.add(f"Empty rectangle for item {index} on popup {popup}")
+                continue
+            point = ((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
             hit = win32gui.WindowFromPoint(point)
             if hit != popup:
                 observations.add(f"Item at {point} hit window {hit}, expected popup {popup}")
