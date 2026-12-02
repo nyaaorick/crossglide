@@ -1,6 +1,28 @@
 name: 构建 macOS 应用包
 on:
   pull_request:
+    paths:
+      - '.github/workflows/package-macos.yml'
+      - 'packaging/macos/package.py'
+      - 'packaging/macos/verify.py'
+      - 'packaging/macos/notices/**'
+      - 'LICENSE'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'crates/ui/Cargo.toml'
+      - 'crates/ui/src/**'
+      - 'crates/agent/Cargo.toml'
+      - 'crates/agent/src/**'
+      - '!crates/agent/src/main.rs'
+      - 'crates/audio/Cargo.toml'
+      - 'crates/audio/src/**'
+      - '!crates/audio/src/sim.rs'
+      - 'crates/touch/Cargo.toml'
+      - 'crates/touch/build.rs'
+      - 'crates/touch/src/**'
+      - '!crates/touch/src/install.rs'
+      - '!crates/touch/src/win.rs'
   workflow_dispatch:
   workflow_call:
     inputs:
