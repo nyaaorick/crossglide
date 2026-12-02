@@ -737,6 +737,7 @@ mod tests {
                 },
                 open_capture: Box::new(move |events| {
                     if !allowed.load(SeqCst) {
+                        started.send_replace(None);
                         return Err("触控板暂不可用".into());
                     }
                     let delayed_edge: Arc<Mutex<Option<DelayedEdge>>> = Arc::default();
@@ -1230,18 +1231,13 @@ mod tests {
             .unwrap();
         assert!(peer.capture.input.switching.load(SeqCst));
         peer.capture.running.store(false, SeqCst);
-        // 等到打开失败的重试分支正在服务，才重新允许打开。
-        timeout(Duration::from_secs(5), async {
-            loop {
-                let error = request_owner(OwnerTarget::Windows).await.unwrap_err();
-                if error.to_string() == "触控板暂不可用" {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        timeout(Duration::from_secs(5), mac.opened.changed())
+            .await
+            .expect("会话应尝试重开设备")
+            .unwrap();
+        assert!(mac.opened.borrow_and_update().is_none());
+        let error = request_owner(OwnerTarget::Windows).await.unwrap_err();
+        assert_eq!(error.to_string(), "触控板暂不可用");
         let (reply, answer) = oneshot::channel();
         peer.mac_handler
             .send((
