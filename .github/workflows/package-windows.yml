@@ -3,19 +3,50 @@ on:
   workflow_dispatch:
   workflow_call:
   pull_request:
-    paths:
-      - '.github/workflows/package-windows.yml'
-      - '.gitattributes'
-      - 'packaging/windows/**'
-      - 'crates/ui/**'
-      - 'drivers/touchpad/package/**'
-      - 'Cargo.lock'
 
 permissions:
   contents: read
 
 jobs:
+  scope:
+    runs-on: windows-2022
+    env:
+      PYTHONUTF8: '1'
+      # Reusable workflows inherit the caller's event and workflow reference.
+      DIRECT_PR: ${{ github.event_name == 'pull_request' && startsWith(github.workflow_ref, format('{0}/.github/workflows/package-windows.yml@', github.repository)) }}
+    outputs:
+      package: ${{ steps.select.outcome == 'skipped' || steps.select.outputs.package == 'true' }}
+    steps:
+      - uses: actions/checkout@v6
+        if: env.DIRECT_PR == 'true'
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        if: env.DIRECT_PR == 'true'
+        with:
+          python-version: '3.13'
+      - name: Test the selector on the Windows build host
+        if: env.DIRECT_PR == 'true'
+        shell: bash
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- .github/ci-scope.py .github/test_ci_scope.py .github/workflows/package-windows.yml; then
+            python .github/test_ci_scope.py
+          fi
+      - name: Compare tray and pairing peer build inputs
+        id: select
+        if: env.DIRECT_PR == 'true'
+        shell: bash
+        run: |
+          # Both jobs check out the PR merge commit. Compare it with its first parent.
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
+          git diff --name-only --no-renames -z HEAD^1 HEAD | python .github/ci-scope.py \
+            --base "$RUNNER_TEMP/base" --target x86_64-pc-windows-msvc \
+            --root crossglide-ui --root crossglide-agent --input packaging/windows \
+            --input drivers/touchpad/package --input .github/workflows/package-windows.yml
+
   package:
+    needs: scope
+    if: needs.scope.outputs.package == 'true'
     name: 测试签名、安装和卸载（x86_64）
     runs-on: windows-2022
     env:
