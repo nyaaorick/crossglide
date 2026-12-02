@@ -13,10 +13,7 @@ crossglide-agent = { path = "crates/agent" }
 crossglide-audio = { path = "crates/audio" }
 crossglide-touch = { path = "crates/touch" }
 
-# Everything runs from source as a dev build (no per-platform release builds until the app is
-# mature), and dev builds play real-time audio and simulate minutes of it, which the unoptimized
-# resampler and codec can't keep up with. Optimize dependencies and the audio crates; they rarely
-# change, so rebuilds stay fast.
+# 源码调试也要实时播放和模拟音频，因此优化依赖和音频 crate。
 [profile.dev.package."*"]
 opt-level = 3
 

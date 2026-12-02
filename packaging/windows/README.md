@@ -1,0 +1,32 @@
+# Windows x86_64 安装包
+
+## 安装和使用
+
+目标系统为 Windows 11 x64。若启动时提示缺少 Visual C++ 运行库，可安装[微软 x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
+
+1. 按下方步骤在 Windows 验证环境构建 MSI，在 `target/package-windows/` 中运行 `Get-FileHash .\Crossglide-*.msi -Algorithm SHA256`。核对同目录的 `.sha256` 和 JSON 中的摘要、版本及架构。测试作业的签名证书仅在该运行器受信任。
+2. 退出正在运行的托盘程序，双击 MSI，为当前用户安装。开始菜单中的 **Crossglide** 指向 `%LOCALAPPDATA%\Crossglide\crossglide.exe`。打开托盘菜单可以看到「MSI 安装版」或「源码调试」。
+3. 在托盘选择 **Open config folder**。首次运行会在 `%APPDATA%\crossglide` 创建配对身份和 `agent.toml`。从两端的 `agent.log` 读取各自指纹，把对端指纹填入各自的 `peer_fingerprint`，再重启托盘程序。
+4. **Start at login** 控制当前用户的登录项。全新安装默认关闭；已有登录项在安装或升级时迁移。勾选后运行下方命令，输出应是带引号的安装版路径。**Install touchpad driver** 使用同一程序的 `--install-driver` 入口，经确认和 UAC 提权后安装内嵌驱动。
+5. 升级时退出托盘，再运行更高版本的 MSI。卸载时退出托盘，在系统「已安装的应用」中卸载 Crossglide。MSI 移除托盘程序、开始菜单入口和登录项，保留配对身份与设置。已选择安装的设备驱动可按[驱动说明](../../drivers/touchpad/README.md)单独移除。
+
+```powershell
+Get-ItemPropertyValue HKCU:\Software\Microsoft\Windows\CurrentVersion\Run Crossglide
+```
+
+## 构建和签名
+
+在 Windows x64 上准备 Rust MSVC 工具链、Visual Studio C++ Build Tools、CMake、Python 3、.NET SDK 和 Windows SDK。用 `dotnet tool install --global wix --version 4.0.6` 安装 WiX，把 SDK 的 x64 版 `signtool.exe` 加入 PATH。在仓库根目录运行以下命令。
+
+```powershell
+$env:DOTNET_ROLL_FORWARD = 'Major'
+$env:CROSSGLIDE_SIGN_THUMBPRINT = '<CurrentUser\My 中代码签名证书的指纹>'
+$env:CROSSGLIDE_TIMESTAMP_URL = '<证书提供方的 RFC 3161 时间戳 URL>'
+python packaging/windows/package.py
+```
+
+正式构建需要带代码签名用途的受信任 Authenticode 证书，构建账户须能通过 Windows 证书存储访问其私钥。指纹选择证书，时间戳服务为 EXE 和 MSI 的 SHA-256 签名盖章。私钥由发布环境管理。内嵌驱动沿用仓库中的签名和信任流程，详情见[驱动安装设计](../../docs/DESIGN.md#installing-the-driver-from-the-tray)。
+
+脚本从 Cargo 读取版本，按锁文件构建 `x86_64-pc-windows-msvc`。现有驱动包支持 AMD64。MSI 使用固定的 UpgradeCode，每次发布递增三段数字版本。脚本先签名托盘程序，再封装、签名并验证 MSI。产物位于 `target/package-windows/`，包含 `Crossglide-<版本>-windows-x86_64.msi`、同名 MSI 的 `.sha256` 和记录版本、架构、Rust 目标、UpgradeCode、文件名与摘要的 JSON。
+
+[Windows Actions 作业](../../.github/workflows/package-windows.yml)支持手动运行及通过 `workflow_call` 调用。作业在一次性运行器上生成短期证书并在本机信任它，无需正式凭据或时间戳。作业使用 `packaging/windows/verify.ps1` 从开始菜单启动安装版，使用独立身份的本地对端验证配对连接。作业在托盘菜单中打开再关闭 **Start at login**，分别检查登录命令和注册表值的移除，再验证提权驱动入口、跨版本覆盖和卸载。MSI 仅在一次性运行器中用于验证。成功后作业上传 JSON 和 SHA-256 校验文件，并在摘要中记录提交和运行链接。公开发行前的依赖许可复核、随包声明和 Release 资产由 P14 汇总。

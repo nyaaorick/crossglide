@@ -25,13 +25,23 @@ Building the Windows touchpad driver (only if you change `drivers/touchpad/touch
 | `just touchpad-driver` | Build, sign and install the virtual precision touchpad driver (Windows, administrator) |
 <!-- END AUTO-GENERATED -->
 
+## macOS 测试包
+
+在 Mac 上运行 `python3 packaging/macos/package.py`。本地与可复用工作流使用相同入口，产物位置、签名和公证配置见 [macOS 平台说明](../packaging/macos/README.md)。
+
 ## Before you open a pull request
+
+通用 Rust CI 按文件变更选择检查范围。PR 从合并基点与 PR head 比较，推送到 `main` 时比较推送前后的提交。纯文档或独立安装包文件变更只运行范围判定。共享代码变更在 macOS 和 Windows 上检查所属 crate 及直接或间接依赖它的 workspace 成员；触控平台模块只在对应平台执行同样的检查。workspace 或工具链配置变更覆盖全部成员。依赖清单或 `Cargo.lock` 有变更时，在 macOS 上执行一次依赖审计。
 
 - [ ] `just lint` passes: `rustfmt` and `clippy`, with warnings as errors
 - [ ] `just test` passes, and new logic has a unit test beside it (tests live in a `#[cfg(test)]` module in the same file)
 - [ ] `just deny` passes if you added a dependency
 - [ ] Docs are updated: [README.md](../README.md) for what users see, [docs/DESIGN.md](DESIGN.md) for how and why, [ROADMAP.md](../ROADMAP.md) for status
 - [ ] One change per pull request, with a commit message like `feat(touch): …` or `fix(audio): …`
+
+## Windows 测试包
+
+在 Windows 构建机上运行 `python packaging/windows/package.py`。工具版本、测试作业、产物路径和正式签名配置见 [Windows 构建说明](../packaging/windows/README.md)。
 
 ## Reporting problems
 

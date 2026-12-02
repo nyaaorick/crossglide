@@ -22,6 +22,7 @@ pub struct Stream {
 /// Sends requests to the peer over the control stream. Cheap to clone.
 #[derive(Clone)]
 pub struct Control {
+    pub(crate) clock: SessionClock,
     requests: mpsc::Sender<Outgoing>,
 }
 
@@ -61,6 +62,29 @@ impl Control {
             .await
             .map_err(|_| anyhow!("the control stream closed before the answer"))
     }
+
+    /// 预留一个队列位置，允许会话在同步析构期间发送释放请求。
+    #[cfg(target_os = "macos")]
+    pub(crate) fn reserve(&self) -> Result<Reserved> {
+        Ok(Reserved(
+            self.requests
+                .clone()
+                .try_reserve_owned()
+                .map_err(|_| anyhow!("control stream unavailable or busy"))?,
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct Reserved(mpsc::OwnedPermit<Outgoing>);
+
+#[cfg(target_os = "macos")]
+impl Reserved {
+    pub(crate) fn send(self, body: Request) -> oneshot::Receiver<Reply> {
+        let (reply, answer) = oneshot::channel();
+        self.0.send(Outgoing { body, reply });
+        answer
+    }
 }
 
 /// Opens the control stream (connecting side) or accepts it (listening side), sends our hello
@@ -99,11 +123,9 @@ pub fn serve(
     // Room for a burst of keystrokes; a request that finds the handlers' queue full is refused.
     let (requests, outgoing) = mpsc::channel(64);
     let (handler, handled) = mpsc::channel(64);
-    (
-        Control { requests },
-        handled,
-        run(stream, clock, outgoing, handler),
-    )
+    let control = Control { requests, clock };
+    let io = run(stream, control.clock, outgoing, handler);
+    (control, handled, io)
 }
 
 async fn run(

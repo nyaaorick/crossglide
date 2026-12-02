@@ -1,0 +1,36 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Crossglide" Manufacturer="Crossglide" Version="$(Version)"
+           UpgradeCode="A8132CED-9A3B-417D-8A2D-7F701079F952" Scope="perUser" Language="2052" Codepage="936">
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="已安装更高版本的 Crossglide。" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- 沿用当前用户的登录偏好，只在原登录项有命令时替换路径。 -->
+    <Property Id="EXISTINGLOGIN" Secure="yes">
+      <RegistrySearch Id="FindLogin" Root="HKCU" Type="raw"
+                      Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Crossglide" />
+    </Property>
+    <SetProperty Id="LoginCommand" Value="&quot;[INSTALLDIR]crossglide.exe&quot;"
+                 After="CostFinalize" Sequence="execute" Condition="EXISTINGLOGIN" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLDIR" Name="Crossglide">
+        <Component Id="Application" Guid="BDFD8BA2-B1F1-47AC-82BC-B9809CFB9C47">
+          <File Id="TrayExe" Source="$(Stage)\crossglide.exe" />
+          <File Id="License" Source="LICENSE" />
+          <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Crossglide"
+                    Target="[#TrayExe]" WorkingDirectory="INSTALLDIR" />
+          <RegistryValue Root="HKCU" Key="Software\Crossglide\Installer" Name="Executable"
+                         Type="string" Value="[#TrayExe]" KeyPath="yes" />
+          <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                         Name="Crossglide" Type="string" Value="[LoginCommand]" />
+          <RemoveFolder Id="RemoveInstallDir" On="uninstall" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <Feature Id="Tray" Title="Crossglide">
+      <ComponentRef Id="Application" />
+    </Feature>
+  </Package>
+</Wix>

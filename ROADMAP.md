@@ -228,7 +228,7 @@ The menu shows the connection and the audio state (device, and latency on the Ma
 
 Coming with the touchpad work (see [Touchpad](#touchpad-m10-brought-forward)): a Mac-only frosted-glass hint over the edge the pointer left through, and an *Install touchpad driver* item (greyed out with "(Windows only)" on the Mac). Start at login already exists; it isn't duplicated, but touch has to work when the app starts that way.
 
-Not in it yet: settings or pairing in the UI (edit `agent.toml`), remembering audio off, an app icon, release builds or an installer. Until it's mature it runs from source only; release builds (no console window on Windows) and packaging come last.
+Mac 已有[可签名的安装测试包](packaging/macos/README.md)，Windows 已有[可签名并支持原地升级的测试 MSI](packaging/windows/README.md)。两个平台均通过 `agent.toml` 设置和配对。公开发行产物和依赖许可复核待后续汇总。
 
 **Running it:** from source, a debug build. On the Mac, double-click `scripts/tray.command` (it opens Terminal), or run `just tray`. On Windows, drag `scripts\tray.ps1` into a PowerShell window and press Enter; it first stops any copy already running, so it doubles as a restart after a code change. Run either the tray app or `just dev` on a machine, not both.
 
