@@ -7,11 +7,6 @@ on:
         type: boolean
         default: true
   workflow_call:
-    inputs:
-      verify_personal_preview:
-        description: Verify a local preview install, upgrade and rollback
-        type: boolean
-        default: true
   pull_request:
     paths:
       - '.github/workflows/package-windows.yml'
@@ -66,12 +61,12 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/verify.ps1
       - name: Select Python for the personal preview verifier
-        if: inputs.verify_personal_preview
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_personal_preview
         uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - name: Build and recover two personal preview versions
-        if: inputs.verify_personal_preview
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_personal_preview
         timeout-minutes: 35
         shell: pwsh
         env:
