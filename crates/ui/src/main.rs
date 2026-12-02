@@ -15,7 +15,7 @@ mod macos;
 use macos::run;
 
 use std::fs::{self, File, TryLockError};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -421,7 +421,7 @@ enum UiEvent {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn run(mut agent: Agent, dir: PathBuf) -> ! {
+fn run(mut agent: Agent, dir: std::path::PathBuf) -> ! {
     use std::time::Instant;
     use tao::event::{Event, StartCause};
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
