@@ -1,7 +1,17 @@
 name: 构建并验证 Windows 安装包
 on:
   workflow_dispatch:
+    inputs:
+      verify_personal_preview:
+        description: Verify a local preview install, upgrade and rollback
+        type: boolean
+        default: true
   workflow_call:
+    inputs:
+      verify_personal_preview:
+        description: Verify a local preview install, upgrade and rollback
+        type: boolean
+        default: true
   pull_request:
     paths:
       - '.github/workflows/package-windows.yml'
@@ -55,6 +65,25 @@ jobs:
         timeout-minutes: 10
         shell: pwsh
         run: ./packaging/windows/verify.ps1
+      - name: Select Python for the personal preview verifier
+        if: inputs.verify_personal_preview
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build and recover two personal preview versions
+        if: inputs.verify_personal_preview
+        timeout-minutes: 35
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Crossglide Personal Preview' -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(1)
+          $public = Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\preview.cer"
+          # The disposable runner uses machine trust to avoid an interactive root-store prompt.
+          certutil.exe -addstore -f Root $public.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:CROSSGLIDE_PREVIEW_SIGN_THUMBPRINT = $cert.Thumbprint
+          python -I packaging/preview/windows/verify_ci.py
       - name: Preserve the installed agent log on failure
         if: failure()
         uses: actions/upload-artifact@v4
