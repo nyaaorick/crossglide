@@ -83,9 +83,27 @@ class LocalCI(unittest.TestCase):
         self.write("README.md", "Local edit\n")
         self.gate("tracked edit", 1, "clean worktree")
 
+    def test_sparse_checkout(self):
+        self.write("config/bad.toml", "[\n")
+        self.request["HEAD_SHA"] = self.commit("config/bad.toml")
+        self.gate("malformed TOML in full checkout", 1, "Local CI failed")
+        self.git("sparse-checkout", "set", "--cone", "docs")
+        self.assertFalse((self.repo / "config/bad.toml").exists())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.gate("malformed TOML omitted by sparse checkout", 1, "full checkout")
+
+    def test_assume_unchanged(self):
+        self.write("config.toml", "valid = true\n")
+        self.request["HEAD_SHA"] = self.commit("config.toml")
+        self.git("update-index", "--assume-unchanged", "config.toml")
+        self.write("config.toml", "[\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.gate("tracked edit hidden by assume-unchanged", 1, "index flags")
+
     def test_malformed_inputs(self):
         for name, content in (("invalid.py", "if\n"), ("installer.wxs", "<Wix>\n"),
-                              (".github/workflows/invalid.yml", "jobs: [\n")):
+                              (".github/workflows/invalid.yml", "jobs: [\n"),
+                              (".github/workflows/stream.yml", "name: package\n---\njobs: [\n")):
             with self.subTest(name=name):
                 self.write(name, content)
                 self.request["HEAD_SHA"] = self.commit(name)

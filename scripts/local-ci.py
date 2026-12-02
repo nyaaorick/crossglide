@@ -34,6 +34,11 @@ def check(base, request):
                    f"{base or 'origin/main'}^{{commit}}").decode().strip()
     if request is not None and request.get("BASE_SHA") != base_sha:
         raise ValueError(f"BASE_SHA must match {base} at {base_sha}")
+    # Only ordinary cached entries let status inspect the whole checkout.
+    entries = run("git", "ls-files", "-v", "-z").split(b"\0")
+    for entry in entries:
+        if entry and not entry.startswith(b"H "):
+            raise ValueError(f"Review requires a full checkout with ordinary index flags: {os.fsdecode(entry)}")
     if run("git", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"):
         raise ValueError("The review requires a clean worktree, including untracked files")
     comparison = f"{base_sha}...{head}"
@@ -59,7 +64,7 @@ def check(base, request):
 
     workflows = [str(path) for path in regular if path.parent == Path(".github/workflows")]
     if workflows:
-        run("ruby", "-ryaml", "-e", "ARGV.each { |path| YAML.parse_file(path) }", *workflows)
+        run("ruby", "-ryaml", "-e", "ARGV.each { |path| File.open(path) { |io| YAML.parse_stream(io) } }", *workflows)
 
     if any(path.name in {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"}
            or path in (Path(".cargo/config.toml"), Path(".cargo/config")) for path in files):
