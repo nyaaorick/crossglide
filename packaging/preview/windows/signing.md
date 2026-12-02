@@ -7,6 +7,7 @@ $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Crossglide 
 $public = Export-Certificate -Cert $cert -FilePath "$env:TEMP\crossglide-personal-$($cert.Thumbprint).cer"
 Import-Certificate -FilePath $public.FullName -CertStoreLocation Cert:\CurrentUser\Root
 Remove-Item -LiteralPath $public.FullName
+$env:DOTNET_ROLL_FORWARD = 'Major'
 $env:CROSSGLIDE_PREVIEW_SIGN_THUMBPRINT = $cert.Thumbprint
 $cert.Thumbprint
 ```

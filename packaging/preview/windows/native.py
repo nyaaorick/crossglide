@@ -113,7 +113,8 @@ def uninstall(msi):
 
 def start():
     exe = _exe()
-    process = subprocess.Popen([exe], cwd=exe.parent)
+    process = subprocess.Popen([exe], cwd=exe.parent, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         code = process.wait(timeout=5)
     except subprocess.TimeoutExpired:

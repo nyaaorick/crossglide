@@ -5,7 +5,7 @@ Use Windows 11 x64 and the Windows account that will run Crossglide. Each approv
 ## Bootstrap once
 
 1. Install native x64 Python 3.11 or newer, Git, OpenSSH with `ssh-keygen -Y verify`, and the [Windows release build prerequisites](../packaging/windows/README.md). Run the helper from a trusted environment as the current user.
-2. Obtain reviewed copies of `packaging/preview/trust/preview_source.py` and `packaging/preview/windows/{preview.py,native.py,build.py}` from a trusted bootstrap. Put the four files together in a private directory outside the application and source checkouts. From the root of the reviewed bootstrap copy, install the helpers once:
+2. Obtain reviewed copies of `packaging/preview/trust/preview_source.py` and `packaging/preview/windows/{preview.py,native.py,build.py}` from a trusted bootstrap. Put the four files together in a private directory outside the application and source checkouts. From the root of the reviewed bootstrap copy, run these commands once.
 
    ```powershell
    $preview = Join-Path $env:LOCALAPPDATA 'CrossglidePreview'
@@ -23,8 +23,8 @@ Use Windows 11 x64 and the Windows account that will run Crossglide. Each approv
 ```powershell
 ssh-keygen -lf "$preview\owner.pub" -E sha256
 # Continue only after the fingerprint matches the independently obtained one.
-New-Item -Path "$preview\installed-version" -ItemType File -ErrorAction Stop |
-    Set-Content -Encoding ascii -Value 'uninstalled'
+$marker = New-Item -Path "$preview\installed-version" -ItemType File -ErrorAction Stop
+Set-Content -LiteralPath $marker.FullName -Encoding ascii -Value 'uninstalled'
 ```
 
 Keep this directory across upgrades. If the PC already has a Crossglide MSI installation, the helper requires its matching preview journal and retained MSI. It refuses to take over an unrelated installation. Preserve a backup of the helper directory, including the pin, version marker, journal and packages.
@@ -42,7 +42,7 @@ if ($LASTEXITCODE -eq 0) { py -3 -I "$preview\preview.py" apply-on-exit }
 
 `apply-on-exit` waits for the installed executable to exit naturally. Return keyboard and pointer control to the Mac, stop any active display reception, then quit the Windows tray when ready. The command rechecks the installed version, applies the MSI and launches `%LOCALAPPDATA%\Crossglide\crossglide.exe`. A tray exit during the first five seconds counts as startup failure. A surviving tray commits the new version. The Start menu shortcut, per-user MSI upgrade identity, login preference and files in `%APPDATA%\crossglide` carry forward. Driver installation remains a separate tray action.
 
-P31 can invoke these same two commands from the installed session. It owns the handoff and display activity decisions before requesting tray exit. The helper waits for exit and never requests it. Commands take an exclusive lock; retry a busy command after the active one finishes.
+P31 can invoke these same two commands from the installed session. It owns the handoff and display activity decisions before requesting tray exit. The helper waits for exit and never requests it. Commands take an exclusive lock. Retry a busy command after the active one finishes.
 
 ## Recover or return to the previous build
 
