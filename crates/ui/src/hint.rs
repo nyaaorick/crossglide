@@ -1,17 +1,14 @@
-//! The Mac's click-through, frosted edge hint, owned by the tray's main thread.
+//! The Mac's click-through, four-edge handoff glow, owned by the tray's main thread.
 
 use crossglide_agent::touch::Hint;
-use crossglide_touch::edge::strip_rect;
+use crossglide_touch::edge::{Edge, Rect, glow_strips};
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSScreen, NSStatusWindowLevel, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSBackingStoreType, NSColor, NSGradient, NSScreen, NSStatusWindowLevel, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
-
-const THICKNESS: f64 = 28.0;
 
 #[derive(Default)]
 pub struct HintWindow {
@@ -31,21 +28,51 @@ impl HintWindow {
         let Some(primary) = NSScreen::screens(mtm).firstObject() else {
             return;
         };
-        let frame = hint_frame(hint, primary.frame().size.height);
+        let frame = appkit_frame(hint.display, primary.frame().size.height);
         let window = self.window.get_or_insert_with(|| make(mtm, frame));
         window.setFrame_display(frame, true);
         window.orderFrontRegardless();
     }
 }
 
-fn hint_frame(hint: Hint, primary_height: f64) -> NSRect {
-    let strip = strip_rect(hint.display, hint.edge, THICKNESS);
+fn appkit_frame(rect: Rect, primary_height: f64) -> NSRect {
     // Quartz starts at the primary display's top left. AppKit starts at its bottom left.
     NSRect::new(
-        NSPoint::new(strip.x, primary_height - strip.y - strip.h),
-        NSSize::new(strip.w, strip.h),
+        NSPoint::new(rect.x, primary_height - rect.y - rect.h),
+        NSSize::new(rect.w, rect.h),
     )
 }
+
+define_class!(
+    // SAFETY: This view only overrides NSView's main-thread drawing method.
+    #[unsafe(super = NSView)]
+    #[name = "CrossglideHandoffGlowView"]
+    struct GlowView;
+
+    impl GlowView {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let size = self.bounds().size;
+            let bounds = Rect { x: 0.0, y: 0.0, w: size.width, h: size.height };
+            let red = NSColor::redColor();
+            let gradient = NSGradient::initWithStartingColor_endingColor(
+                NSGradient::alloc(),
+                &red.colorWithAlphaComponent(0.65),
+                &red.colorWithAlphaComponent(0.0),
+            ).expect("both gradient colors use the same color space");
+            for (edge, strip) in glow_strips(bounds) {
+                // AppKit measures angles counterclockwise from the positive x-axis.
+                let angle = match edge {
+                    Edge::Left => 0.0,
+                    Edge::Bottom => 90.0,
+                    Edge::Right => 180.0,
+                    Edge::Top => 270.0,
+                };
+                gradient.drawInRect_angle(appkit_frame(strip, size.height), angle);
+            }
+        }
+    }
+);
 
 fn make(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
     // The window is retained by HintWindow for both visible and hidden states.
@@ -73,39 +100,30 @@ fn make(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
             | NSWindowCollectionBehavior::IgnoresCycle,
     );
 
-    let effect = NSVisualEffectView::initWithFrame(
-        NSVisualEffectView::alloc(mtm),
-        NSRect::new(NSPoint::ZERO, frame.size),
-    );
-    effect.setMaterial(NSVisualEffectMaterial::Sidebar);
-    effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-    effect.setState(NSVisualEffectState::Active);
-    window.setContentView(Some(&effect));
+    let bounds = NSRect::new(NSPoint::ZERO, frame.size);
+    // SAFETY: GlowView inherits NSView's initWithFrame: initializer.
+    let glow: Retained<GlowView> =
+        unsafe { msg_send![GlowView::alloc(mtm), initWithFrame: bounds] };
+    window.setContentView(Some(&glow));
     window
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossglide_touch::edge::{Edge, Rect};
 
     #[test]
-    fn appkit_places_strips_relative_to_the_primary_display() {
-        let display = Rect {
-            x: -1280.,
-            y: -320.,
-            w: 1280.,
-            h: 1024.,
-        };
-        for (edge, x, y, w, h) in [
-            (Edge::Top, -1280., 1192., 1280., 28.),
-            (Edge::Bottom, -1280., 196., 1280., 28.),
-            (Edge::Left, -1280., 196., 28., 1024.),
-            (Edge::Right, -28., 196., 28., 1024.),
-        ] {
+    fn full_display_frame_uses_the_primary_appkit_origin() {
+        for (x, y, appkit_y) in [(-1280., -320., 196.), (300., 900., -1024.)] {
+            let display = Rect {
+                x,
+                y,
+                w: 1280.,
+                h: 1024.,
+            };
             assert_eq!(
-                hint_frame(Hint { display, edge }, 900.),
-                NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+                appkit_frame(display, 900.),
+                NSRect::new(NSPoint::new(x, appkit_y), NSSize::new(1280., 1024.))
             );
         }
     }

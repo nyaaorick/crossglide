@@ -22,7 +22,7 @@ Software KVMs move a mouse pointer. Crossglide moves a **touchpad**.
 
 - **A real precision touchpad on Windows.** The Mac's raw finger contacts are sent to a small virtual touchpad driver on the PC. Windows sees a genuine Precision Touchpad and does its own gesture recognition: two-finger scroll, pinch to zoom, three- and four-finger swipes, tap to click. There's no gesture code to maintain or get wrong.
 - **Your Mac's sound, from the PC.** The PC's system audio is captured, encoded with Opus and played on the MacBook's speakers, with an adaptive jitter buffer and clock-drift correction. Measured **41–76 ms** end to end on Wi-Fi.
-- **Switch by gliding.** Push the pointer through a screen edge to hand control to the PC, and a frosted-glass strip on that edge tells you where it went. A hotkey (`ctrl+option+cmd+space`) switches either way, always.
+- **Switch by gliding.** Push the pointer through a screen edge to hand control to the PC, and a soft red glow surrounds the Mac display where you handed off control. A hotkey (`ctrl+option+cmd+space`) switches either way, always.
 - **One private connection.** Everything travels over QUIC with pinned certificate fingerprints: touch as low-latency datagrams, keys on a reliable stream, audio as datagrams. No cloud, no account.
 - **A tray app on both machines.** Status at a glance, an audio switch, *Start at login*, and on Windows a one-click **Install touchpad driver**.
 - **Rust all the way down** (apart from the ~500-line Windows driver, which has to be C for now).
@@ -39,7 +39,7 @@ For locally built personal previews, the installed tray can check for owner-appr
 | PC audio → Mac speakers | Working. Long-run drift and Ethernet numbers still to be measured |
 | Tray app: status, audio switch, start at login | Working |
 | Trackpad → virtual Windows Precision Touchpad | Working: pointer, switching by edge and hotkey, keyboard. Full gesture set being tested |
-| Edge hint (frosted-glass strip) | Stays on the handoff display while Windows has control. The hotkey uses the first configured edge, or the top if none are configured |
+| Handoff glow | All four edges glow while Windows has control. The hotkey uses the display under the pointer |
 | Install touchpad driver from the tray (Windows) | Working, checked on the PC |
 | Pairing code (fingerprints are copied by hand today) | Planned |
 | Clipboard sharing | Not started |

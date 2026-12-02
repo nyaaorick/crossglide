@@ -19,7 +19,7 @@ use crate::proto::{Request, Response};
 pub const FEATURE: &str = "touch";
 pub const ROUND_FEATURE: &str = "touch-round";
 
-/// What the Mac shows while the PC has control: a strip over `edge` of `display`.
+/// The confirmed handoff display and the edge associated with the takeover.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hint {
     pub edge: Edge,
