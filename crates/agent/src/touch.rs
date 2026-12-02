@@ -140,6 +140,9 @@ pub async fn idle(mut requests: mpsc::Receiver<Handled>, why: &str) {
 #[cfg(target_os = "macos")]
 mod mac;
 
+#[cfg(any(windows, all(test, target_os = "macos")))]
+mod injection;
+
 #[cfg(windows)]
 mod pc;
 

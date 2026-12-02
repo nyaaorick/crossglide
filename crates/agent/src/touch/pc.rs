@@ -11,9 +11,10 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use super::Session;
+use super::injection::{EdgeReturn, Injection, InjectionSession};
 use crate::audio::AbortOnDrop;
 use crate::control::Handled;
-use crate::proto::{Request, Response};
+use crate::proto::Response;
 
 /// With fingers down and no frame for this long, the Mac is gone or its last frames were
 /// lost: lift everything.
@@ -44,7 +45,7 @@ pub async fn serve(session: Session, mut requests: mpsc::Receiver<Handled>) {
         }
     };
     let (inputs, received) = std_mpsc::channel();
-    let (returns, mut returned) = mpsc::unbounded_channel();
+    let (returns, mut returned) = mpsc::unbounded_channel::<EdgeReturn>();
     let peer = session.peer.clone();
     thread::Builder::new()
         .name("crossglide-touch".into())
@@ -73,21 +74,16 @@ pub async fn serve(session: Session, mut requests: mpsc::Receiver<Handled>) {
         }
     }));
 
-    loop {
-        tokio::select! {
-            request = requests.recv() => {
-                let Some(request) = request else { break };
-                if inputs.send(Input::Request(request)).is_err() {
-                    break;
-                }
+    let _sender = AbortOnDrop(tokio::spawn(async move {
+        while let Some(back) = returned.recv().await {
+            if let Err(e) = back.send(&session.control).await {
+                warn!("touch: {} 未确认边缘返回: {e}", session.peer);
             }
-            Some((edge, along)) = returned.recv() => {
-                info!(
-                    "touch: pushed through the {edge:?} edge; control is back on {}",
-                    session.peer
-                );
-                let _ = session.control.send(Request::TouchReturn { edge, along }).await;
-            }
+        }
+    }));
+    while let Some(request) = requests.recv().await {
+        if inputs.send(Input::Request(request)).is_err() {
+            break;
         }
     }
     // Dropping `inputs` (the reader's copy goes with it) ends the injector, which lets go
@@ -99,46 +95,25 @@ pub async fn serve(session: Session, mut requests: mpsc::Receiver<Handled>) {
 fn inject(
     touchpad: Option<Touchpad>,
     inputs: std_mpsc::Receiver<Input>,
-    returns: mpsc::UnboundedSender<(Edge, f64)>,
+    returns: mpsc::UnboundedSender<EdgeReturn>,
     peer: &str,
 ) {
     win::per_monitor_dpi();
-    let mut injector = Injector::new(touchpad);
+    let mut session = InjectionSession::new(Injector::new(touchpad));
     loop {
         match inputs.recv_timeout(STALE) {
             Ok(Input::Frame(frame)) => {
-                if let Some(back) = injector.frame(frame) {
+                if let Some((edge, along)) = session.device.frame(frame) {
+                    let back = session.edge_return(edge, along);
+                    info!("touch: pushed through the {edge:?} edge; control is back on {peer}");
                     let _ = returns.send(back);
                 }
             }
             Ok(Input::Request((request, reply))) => {
-                let response = match request {
-                    Request::TouchEnter { .. } if injector.touchpad.is_none() => Response::Error {
-                        message: "the PC's virtual touchpad isn't installed (tray menu: Install touchpad driver)".into(),
-                    },
-                    Request::TouchEnter { entry, returns } => {
-                        let response = injector.enter(entry, returns);
-                        if matches!(response, Response::Ok) {
-                            info!("touch: {peer} gave this PC control");
-                        }
-                        response
-                    }
-                    Request::TouchLeave => {
-                        injector.leave();
-                        info!("touch: control is back on {peer}");
-                        Response::Ok
-                    }
-                    Request::Key { code, down } => {
-                        injector.key(code, down);
-                        Response::Ok
-                    }
-                    _ => Response::Error {
-                        message: "the PC doesn't take that request".into(),
-                    },
-                };
+                let response = session.request(request, peer);
                 let _ = reply.send(response);
             }
-            Err(std_mpsc::RecvTimeoutError::Timeout) => injector.lift(),
+            Err(std_mpsc::RecvTimeoutError::Timeout) => session.device.lift(),
             Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
@@ -180,7 +155,7 @@ impl Injector {
         }
     }
 
-    fn enter(&mut self, entry: Option<(Edge, f64)>, returns: Vec<Edge>) -> Response {
+    fn activate(&mut self, entry: Option<(Edge, f64)>, returns: Vec<Edge>) -> Response {
         if self.active {
             return Response::Ok;
         }
@@ -196,15 +171,6 @@ impl Injector {
             win::place_pointer(edge, along);
         }
         Response::Ok
-    }
-
-    fn leave(&mut self) {
-        if self.active {
-            self.lift();
-            self.keyboard.release_all();
-            self.active = false;
-            INJECTING.store(false, Ordering::Release);
-        }
     }
 
     /// Writes one frame; returns the edge and position if it pushed the pointer back to
@@ -230,9 +196,6 @@ impl Injector {
             .detector
             .update(&frame, |edge| win::pointer_at_edge(displays, edge));
         self.last = (frame.touching() || frame.button).then_some(frame);
-        if back.is_some() {
-            self.leave();
-        }
         back
     }
 
@@ -254,6 +217,28 @@ impl Injector {
                 self.write_failed = true;
             }
             Err(_) => {}
+        }
+    }
+}
+
+impl Injection for Injector {
+    fn enter(&mut self, entry: Option<(Edge, f64)>, returns: Vec<Edge>) -> Response {
+        if self.touchpad.is_none() {
+            return Response::Error {
+                message:
+                    "the PC's virtual touchpad isn't installed (tray menu: Install touchpad driver)"
+                        .into(),
+            };
+        }
+        self.activate(entry, returns)
+    }
+
+    fn leave(&mut self) {
+        if self.active {
+            self.lift();
+            self.keyboard.release_all();
+            self.active = false;
+            INJECTING.store(false, Ordering::Release);
         }
     }
 
@@ -280,17 +265,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn activity_tracks_the_injector_until_leave_or_disconnect() {
+    fn activity_tracks_the_injector_until_return_or_disconnect() {
         let mut first = Injector::new(None);
         let mut next = Injector::new(None);
         assert!(!injection_active());
-        assert!(matches!(first.enter(None, vec![]), Response::Ok));
-        assert!(matches!(first.enter(None, vec![]), Response::Ok));
+        assert!(matches!(first.activate(None, vec![]), Response::Ok));
+        assert!(matches!(first.activate(None, vec![]), Response::Ok));
         assert!(injection_active());
-        assert!(matches!(next.enter(None, vec![]), Response::Error { .. }));
-        first.leave();
+        assert!(matches!(
+            next.activate(None, vec![]),
+            Response::Error { .. }
+        ));
+        first.last = Some(Frame {
+            button: true,
+            contacts: vec![frame::Contact {
+                tip: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let mut first = InjectionSession::new(first);
+        let _queued = first.edge_return(Edge::Right, 0.5);
+        assert!(first.device.last.is_none());
         assert!(!injection_active());
-        assert!(matches!(next.enter(None, vec![]), Response::Ok));
+        assert!(matches!(next.activate(None, vec![]), Response::Ok));
         drop(first);
         assert!(injection_active());
         drop(next);
