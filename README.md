@@ -67,6 +67,10 @@ Both tray icons turn green when they're connected, and PC audio starts playing o
 
 Settings live in `agent.toml` in `~/Library/Application Support/crossglide` on the Mac and `%APPDATA%\crossglide` on the PC (`[touch] edges`, `hotkey`, and whether the Command key acts as Windows or Ctrl). Logs are in `agent.log` beside it.
 
+## AirPlay discovery
+
+Discovery is off by default. On a Mac with Crossglide installed in Applications, run `/Applications/Crossglide.app/Contents/MacOS/crossglide airplay start` to advertise Crossglide over Bonjour and listen for TCP connections. Press Ctrl+C to withdraw the service. The installed app runs the listener in process. System pairing, video and a tray switch are still pending. See the [commands and Mac test results](docs/airplay.md).
+
 ## Repository
 
 | Path | What's there |
