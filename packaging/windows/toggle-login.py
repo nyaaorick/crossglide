@@ -1,27 +1,29 @@
-"""在安装版进程的原生托盘菜单中选择 Start at login。"""
+"""Toggle Start at login through the installed application's tray icon."""
 
 import sys
 
 from pywinauto import Desktop
-from pywinauto.timings import wait_until_passes
-import win32con
-import win32gui
-import win32process
 
 
 def toggle(pid):
-    def tray_window():
-        # tray-icon 0.25 为每个图标创建一个隐藏的顶层窗口。
-        windows = []
-        win32gui.EnumWindows(lambda hwnd, _: windows.append(hwnd), None)
-        return next(hwnd for hwnd in windows
-                    if win32gui.GetClassName(hwnd) == "tray_icon_app"
-                    and win32process.GetWindowThreadProcessId(hwnd)[1] == pid)
+    desktop = Desktop(backend="uia")
+    taskbar = Desktop(backend="win32").window(class_name="Shell_TrayWnd")
+    tray_handle = taskbar.child_window(class_name="TrayNotifyWnd").handle
+    tray = desktop.window(handle=tray_handle)
+    # The tooltip starts as "Crossglide" and gains a status after startup.
+    icon_selector = dict(title_re=r"^Crossglide(?:$|:)", control_type="Button")
+    icon = tray.child_window(**icon_selector)
+    if not icon.exists(timeout=2):
+        overflow = desktop.window(class_name="NotifyIconOverflowWindow")
+        if not overflow.exists(timeout=0) or not overflow.is_visible():
+            # Windows Server 2022 exposes the notification area's overflow arrow as a Button.
+            tray.child_window(class_name="Button", control_type="Button").click_input()
+        icon = overflow.child_window(**icon_selector)
 
-    hwnd = wait_until_passes(15, 0.25, tray_window, StopIteration)
-    # 与通知区域的右键释放事件一致，打开实际菜单。
-    win32gui.PostMessage(hwnd, 6002, 0, win32con.WM_RBUTTONUP)
-    menu = Desktop(backend="uia").window(process=pid, class_name="#32768")
+    icon.wait("visible enabled", timeout=15)
+    icon.click_input(button="right")
+    menu = desktop.window(process=pid, class_name="#32768")
+    menu.wait("visible", timeout=15)
     item = menu.child_window(title="Start at login", control_type="MenuItem")
     item.wait("visible enabled", timeout=15)
     item.click_input()
