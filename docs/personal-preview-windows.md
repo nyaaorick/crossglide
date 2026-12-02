@@ -42,7 +42,7 @@ if ($LASTEXITCODE -eq 0) { py -3 -I "$preview\preview.py" apply-on-exit }
 
 `apply-on-exit` waits for the installed executable to exit naturally. Return keyboard and pointer control to the Mac, stop any active display reception, then quit the Windows tray when ready. The command rechecks the installed version, applies the MSI and launches `%LOCALAPPDATA%\Crossglide\crossglide.exe`. The version commits after the tray loads its settings and reports that its agent has been running in listen or reconnect mode for five seconds. The Mac can be offline. If settings or agent startup fails, the tray exits. If the trial launch gives no readiness signal within 30 seconds, the helper stops that launch and restores the prior installation. The Start menu shortcut, per-user MSI upgrade identity, login preference and files in `%APPDATA%\crossglide` carry forward. Driver installation remains a separate tray action.
 
-P31 can invoke these same two commands from the installed session. It owns the handoff and display activity decisions before requesting tray exit. The helper waits for the active session to exit before installing. Commands take an exclusive lock. Retry a busy command after the active one finishes.
+To have the installed tray prepare updates and quit when input is idle, [enable background updates](personal-preview.md). Commands take an exclusive lock. Retry a busy command after the active one finishes.
 
 ## Recover or return to the previous build
 
