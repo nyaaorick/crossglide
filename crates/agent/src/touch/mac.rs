@@ -55,7 +55,6 @@ struct MacCapture {
     capture: mac::Capture,
     input: Arc<mac::TapInput>,
     shared: Arc<Shared>,
-    destination: Arc<Mutex<Option<FrameDestination>>>,
 }
 
 /// Started once; a failed start isn't kept, so it's tried again once the permission is there.
@@ -97,37 +96,15 @@ impl Local {
 
 impl MacCapture {
     fn open(shared: Arc<Shared>, events: EventSender) -> Result<Self, String> {
-        let destination: Arc<Mutex<Option<FrameDestination>>> = Arc::default();
         let input = mac::TapInput::new(move |event| {
             let _ = events.send(event);
         });
-        let capture = mac::open_capture({
-            let input = input.clone();
-            let destination = destination.clone();
-            let mut seq = 0u16;
-            move |contacts, time| {
-                // 每个句柄独占发送目标。归还时清空目标，也会等到正在发送的帧完成。
-                let Ok(destination) = destination.lock() else {
-                    return;
-                };
-                let Some(destination) = destination.as_ref() else {
-                    return;
-                };
-                seq = seq.wrapping_add(1);
-                destination.send(Frame {
-                    seq,
-                    time,
-                    button: input.button.load(Relaxed),
-                    contacts,
-                });
-            }
-        })?;
+        let capture = mac::open_capture(|_, _| {})?;
         shared.attach(&input);
         Ok(Self {
             input,
             capture,
             shared,
-            destination,
         })
     }
 }
@@ -163,16 +140,27 @@ impl Capture for MacCapture {
 
     fn activate(&self, conn: &Connection, round: Option<u64>) {
         self.input.button.store(false, Relaxed);
-        *self.destination.lock().unwrap() = Some(FrameDestination {
+        let destination = FrameDestination {
             conn: conn.clone(),
             round,
+        };
+        let input = self.input.clone();
+        let mut seq = 0u16;
+        self.capture.replace_sink(move |contacts, time| {
+            seq = seq.wrapping_add(1);
+            destination.send(Frame {
+                seq,
+                time,
+                button: input.button.load(Relaxed),
+                contacts,
+            });
         });
         self.input.active.store(true, Relaxed);
         mac::freeze_pointer(true);
     }
 
     fn deactivate(&self) {
-        *self.destination.lock().unwrap() = None;
+        self.capture.replace_sink(|_, _| {});
         self.input.active.store(false, Relaxed);
         self.input.button.store(false, Relaxed);
         mac::freeze_pointer(false);
