@@ -1,5 +1,5 @@
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicU16};
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,6 +26,22 @@ const NO_PERMISSION: &str = "the Mac needs Accessibility permission for the trac
     on crossglide (when it starts at login) or Terminal (when it's started from a terminal). \
     Touch starts by itself once it's allowed";
 
+const RECONNECT_FOR_TOUCH: &str =
+    "reconnect to use touch again, or upgrade both agents for repeated handoffs on this connection";
+
+struct FrameDestination {
+    conn: Connection,
+    round: Option<u64>,
+}
+
+impl FrameDestination {
+    fn send(&self, frame: Frame) {
+        let _ = self
+            .conn
+            .send_datagram(frame.encode_for_round(self.round).into());
+    }
+}
+
 type EventSender = mpsc::UnboundedSender<TapEvent>;
 type OpenCapture = dyn Fn(EventSender) -> Result<Box<dyn Capture>, String> + Send + Sync;
 
@@ -39,7 +55,7 @@ struct MacCapture {
     capture: mac::Capture,
     input: Arc<mac::TapInput>,
     shared: Arc<Shared>,
-    conn: Arc<Mutex<Option<Connection>>>,
+    destination: Arc<Mutex<Option<FrameDestination>>>,
 }
 
 /// Started once; a failed start isn't kept, so it's tried again once the permission is there.
@@ -64,7 +80,6 @@ impl Local {
             return Err(NO_PERMISSION.into());
         }
         let shared = Arc::new(Shared::default());
-        let seq = Arc::new(AtomicU16::new(0));
         mac::start_tap(settings.hotkey, settings.edges.clone(), shared.clone())?;
         info!(
             "touch: push the pointer through the {} side of the screen, or press the \
@@ -74,41 +89,37 @@ impl Local {
         Ok(Self {
             settings,
             open_capture: Box::new(move |events| {
-                Ok(Box::new(MacCapture::open(
-                    shared.clone(),
-                    seq.clone(),
-                    events,
-                )?))
+                Ok(Box::new(MacCapture::open(shared.clone(), events)?))
             }),
         })
     }
 }
 
 impl MacCapture {
-    fn open(shared: Arc<Shared>, seq: Arc<AtomicU16>, events: EventSender) -> Result<Self, String> {
-        let conn: Arc<Mutex<Option<Connection>>> = Arc::default();
+    fn open(shared: Arc<Shared>, events: EventSender) -> Result<Self, String> {
+        let destination: Arc<Mutex<Option<FrameDestination>>> = Arc::default();
         let input = mac::TapInput::new(move |event| {
             let _ = events.send(event);
         });
         let capture = mac::open_capture({
             let input = input.clone();
-            let conn = conn.clone();
+            let destination = destination.clone();
+            let mut seq = 0u16;
             move |contacts, time| {
-                if !input.active.load(Relaxed) {
+                // 每个句柄独占发送目标。归还时清空目标，也会等到正在发送的帧完成。
+                let Ok(destination) = destination.lock() else {
                     return;
-                }
-                let frame = Frame {
-                    seq: seq.fetch_add(1, Relaxed).wrapping_add(1),
+                };
+                let Some(destination) = destination.as_ref() else {
+                    return;
+                };
+                seq = seq.wrapping_add(1);
+                destination.send(Frame {
+                    seq,
                     time,
                     button: input.button.load(Relaxed),
                     contacts,
-                };
-                // Straight from the trackpad's thread to the network: no queue to wait in.
-                if let Ok(conn) = conn.lock()
-                    && let Some(conn) = conn.as_ref()
-                {
-                    let _ = conn.send_datagram(frame.encode().into());
-                }
+                });
             }
         })?;
         shared.attach(&input);
@@ -116,7 +127,7 @@ impl MacCapture {
             input,
             capture,
             shared,
-            conn,
+            destination,
         })
     }
 }
@@ -125,7 +136,7 @@ trait Capture: Send + Sync {
     fn is_running(&self) -> bool;
     fn generation(&self) -> Option<u64>;
     fn location(&self) -> Option<Rect>;
-    fn activate(&self, conn: &Connection);
+    fn activate(&self, conn: &Connection, round: Option<u64>);
     fn deactivate(&self);
     fn place_pointer(&self, edge: Edge, along: f64);
     fn edge_handled(&self);
@@ -150,18 +161,21 @@ impl Capture for MacCapture {
         edge::display_at(&displays, x, y)
     }
 
-    fn activate(&self, conn: &Connection) {
-        *self.conn.lock().unwrap() = Some(conn.clone());
+    fn activate(&self, conn: &Connection, round: Option<u64>) {
         self.input.button.store(false, Relaxed);
+        *self.destination.lock().unwrap() = Some(FrameDestination {
+            conn: conn.clone(),
+            round,
+        });
         self.input.active.store(true, Relaxed);
         mac::freeze_pointer(true);
     }
 
     fn deactivate(&self) {
+        *self.destination.lock().unwrap() = None;
         self.input.active.store(false, Relaxed);
         self.input.button.store(false, Relaxed);
         mac::freeze_pointer(false);
-        *self.conn.lock().unwrap() = None;
     }
 
     fn place_pointer(&self, edge: Edge, along: f64) {
@@ -208,13 +222,34 @@ static CURRENT: Mutex<Option<Arc<Route>>> = Mutex::new(None);
 // 新会话等待旧会话恢复光标并撤去提示后才能接管。
 static CAPTURE_IN_USE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+enum TouchRounds {
+    Negotiated,
+    Legacy,
+    ReconnectRequired,
+}
+
+impl TouchRounds {
+    fn next(&self) -> anyhow::Result<Option<u64>> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        match self {
+            Self::Negotiated => NEXT
+                .try_update(Relaxed, Relaxed, |id| id.checked_add(1))
+                .map(Some)
+                .map_err(|_| anyhow::anyhow!("touch round identifiers exhausted")),
+            Self::Legacy => Ok(None),
+            Self::ReconnectRequired => anyhow::bail!(RECONNECT_FOR_TOUCH),
+        }
+    }
+}
+
 struct Registration {
+    rounds: TouchRounds,
     route: Arc<Route>,
     commands: mpsc::Receiver<(OwnerTarget, Answer)>,
 }
 
 impl Registration {
-    fn new(conn: &Connection) -> Self {
+    fn new(conn: &Connection, rounds: bool) -> Self {
         let (commands, rx) = mpsc::channel(16);
         let route = Arc::new(Route {
             commands,
@@ -229,6 +264,11 @@ impl Registration {
         Self {
             route,
             commands: rx,
+            rounds: if rounds {
+                TouchRounds::Negotiated
+            } else {
+                TouchRounds::Legacy
+            },
         }
     }
 }
@@ -266,8 +306,9 @@ pub async fn serve_when_ready(
     settings: &TouchSettings,
     session: Session,
     mut requests: mpsc::Receiver<Handled>,
+    rounds: bool,
 ) {
-    let mut registration = Registration::new(&session.conn);
+    let mut registration = Registration::new(&session.conn, rounds);
     let local = loop {
         match Local::get(settings) {
             Ok(local) => break local,
@@ -340,6 +381,7 @@ async fn wait_to_retry(
 }
 
 struct Pending {
+    round: Option<u64>,
     answer: oneshot::Receiver<Reply>,
     deadline: tokio::time::Instant,
     owner: InputOwner,
@@ -362,6 +404,7 @@ impl Pending {
 }
 
 struct Handoff<'a> {
+    rounds: &'a mut TouchRounds,
     capture: &'a dyn Capture,
     session: &'a Session,
     active: bool,
@@ -376,6 +419,9 @@ impl Handoff<'_> {
             self.capture.deactivate();
             self.active = false;
             publish(InputOwner::Mac);
+            if matches!(self.rounds, TouchRounds::ReconnectRequired) {
+                warn!("touch: {RECONNECT_FOR_TOUCH}");
+            }
         }
     }
 
@@ -435,6 +481,7 @@ impl Handoff<'_> {
         edge_push: Option<(Edge, f64, Rect)>,
         generation: u64,
     ) -> anyhow::Result<Pending> {
+        let round = self.rounds.next()?;
         let (entry, edge, display) = match edge_push {
             Some((edge, along, display)) => (Some((edge.opposite(), along)), Some(edge), display),
             None => (
@@ -447,13 +494,14 @@ impl Handoff<'_> {
         };
         let returns = settings.edges.iter().map(|e| e.opposite()).collect();
         let leave = self.session.control.reserve()?;
-        let answer = self
-            .session
-            .control
-            .reserve()?
-            .send(Request::TouchEnter { entry, returns });
+        let answer = self.session.control.reserve()?.send(Request::TouchEnter {
+            entry,
+            returns,
+            round,
+        });
         self.leave = Some(leave);
         Ok(Pending {
+            round,
             answer,
             owner: InputOwner::Windows { display, edge },
             deadline: tokio::time::Instant::now() + ENTER_TIMEOUT,
@@ -475,7 +523,10 @@ impl Handoff<'_> {
                             && self.capture.generation() == Some(pending.generation),
                         "touch capture or session ended"
                     );
-                    self.capture.activate(&self.session.conn);
+                    self.capture.activate(&self.session.conn, pending.round);
+                    if pending.round.is_none() {
+                        *self.rounds = TouchRounds::ReconnectRequired;
+                    }
                     self.active = true;
                     publish(pending.owner);
                     info!("touch: {} has control", self.session.peer);
@@ -521,6 +572,7 @@ async fn run(
     registration: &mut Registration,
 ) -> CaptureExit {
     let mut handoff = Handoff {
+        rounds: &mut registration.rounds,
         capture,
         session,
         active: false,
