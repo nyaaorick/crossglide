@@ -32,6 +32,7 @@ class Desktop:
         self.login = None
         self.fail_start = None
         self.interrupt_install = None
+        self.interrupt_uninstall = False
         self.events = []
 
     def host_check(self):
@@ -62,6 +63,8 @@ class Desktop:
         self.events.append(("uninstall", self.installed_version()))
         self.exe.unlink()
         self.login = None
+        if self.interrupt_uninstall:
+            raise PowerLoss()
 
     def start(self):
         version = self.installed_version()
@@ -235,6 +238,50 @@ class PreviewTest(unittest.TestCase):
         self.assert_installed("0.1.9")
         self.assertTrue(self.native.running)
         self.assertEqual(self.native.login, f'"{self.native.exe}"')
+
+    def test_explicit_rollback_uses_retained_package(self):
+        self.baseline()
+        self.preview.prepare("0.1.10")
+        self.preview.apply_on_exit()
+        self.controller().rollback()
+        self.assert_installed("0.1.9")
+        self.assertTrue(self.native.running)
+        self.assertEqual(self.native.login, f'"{self.native.exe}"')
+        self.assertEqual(self.builds, ["0.1.9", "0.1.10"])
+
+    def test_interrupted_explicit_rollback_restores_last_committed_version(self):
+        self.baseline()
+        self.preview.prepare("0.1.10")
+        self.preview.apply_on_exit()
+        self.native.interrupt_uninstall = True
+        with self.assertRaises(PowerLoss):
+            self.controller().rollback()
+        self.assertEqual(self.native.installed_version(), "uninstalled")
+        self.assertEqual(self.marker.read_text().strip(), "0.1.10")
+        self.controller().recover()
+        self.assert_installed("0.1.10")
+        self.assertTrue(self.native.running)
+        self.assertEqual(self.native.login, f'"{self.native.exe}"')
+
+    def test_concurrent_prepare_cannot_replace_in_progress_build(self):
+        def contended_build(source):
+            with self.assertRaises(REJECTED):
+                self.controller().prepare("0.1.11")
+            return self.build(source)
+
+        Preview(self.root, self.native, self.verify, contended_build).prepare("0.1.10")
+        self.preview.apply_on_exit()
+        self.assert_installed("0.1.10")
+        self.assertEqual(self.builds, ["0.1.10"])
+
+    def test_reject_unsupported_native_host_before_building(self):
+        import native
+        with patch.object(native.platform, "system", return_value="Darwin"):
+            with self.assertRaises(ValueError):
+                Preview(self.root, native, self.verify, self.build).prepare("0.1.9")
+        self.assert_installed("uninstalled")
+        self.assertEqual(self.builds, [])
+        self.assertEqual(list(self.root.rglob("*.msi")), [])
 
     def test_failed_bootstrap_restores_empty_installation(self):
         self.native.fail_start = "0.1.9"
