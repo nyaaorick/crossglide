@@ -10,7 +10,18 @@ targets = [
 ]
 
 [advisories]
-ignore = []
+# GPUI 0.2.2 requires these transitive crates even with default features off.
+# Review these maintenance notices when upgrading GPUI. Each ID covers only
+# the upstream maintenance status. New vulnerability advisories still fail CI.
+ignore = [
+    { id = "RUSTSEC-2025-0052", reason = "gpui_http_client > zed-async-tar requires async-std" },
+    { id = "RUSTSEC-2026-0441", reason = "async-std requires pin-utils" },
+    { id = "RUSTSEC-2024-0436", reason = "GPUI's Metal renderer and image dependency require paste" },
+    { id = "RUSTSEC-2026-0173", reason = "GPUI > stacksafe-macro requires proc-macro-error2" },
+    { id = "RUSTSEC-2025-0134", reason = "gpui_http_client > zed-reqwest requires rustls-pemfile" },
+    { id = "RUSTSEC-2026-0206", reason = "GPUI > usvg requires rustybuzz" },
+    { id = "RUSTSEC-2026-0192", reason = "GPUI > usvg requires ttf-parser through fontdb and rustybuzz" },
+]
 
 [bans]
 multiple-versions = "warn"
