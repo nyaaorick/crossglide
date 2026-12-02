@@ -40,6 +40,8 @@ Here `prepare_release` stands for the platform installer's existing release buil
 
 Verification leaves the installed version intact. The trusted platform installer must serialize verification and application with its installation transaction, recheck version eligibility if applying later, and atomically record the new installed version only when startup succeeds. Recovery must preserve the version corresponding to the working installation. The temporary path expires when the context closes. Never cache it or rebuild later by resolving the tag name again.
 
+On macOS, use the [installed prepare, apply and recovery commands](personal-preview-macos.md).
+
 ## Repeat the local source checks
 
 From the repository root, run `python3 -B packaging/preview/trust/test_preview_source.py -v` on the Mac. The suite uses a temporary publishing repository, disposable SSH keys and an isolated installed state through the same verification and checkout entry used by the installer. It does not require an owner key or a published preview.

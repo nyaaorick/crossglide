@@ -1,5 +1,7 @@
 # macOS 安装与构建
 
+For an owner-approved in-place update of an existing installation, follow the [personal preview instructions](../../docs/personal-preview-macos.md).
+
 ## 安装、配对和卸载
 
 1. 使用本机构建的 ZIP，或由获授权的维护者按下文从 Actions 产物恢复 ZIP。将 ZIP 和对应的 `.sha256` 放在同一目录，运行 `shasum -a 256 -c Crossglide-*.zip.sha256`。核对 JSON 中的版本和 CPU 架构。

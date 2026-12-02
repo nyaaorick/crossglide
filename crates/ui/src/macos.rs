@@ -220,6 +220,13 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
             panel: None,
         };
         state.refresh(cx);
+        // The first status is visible and a configured agent has started.
+        if state.agent.exited.is_none()
+            && let Some(path) = std::env::var_os("CROSSGLIDE_PREVIEW_READY")
+            && let Err(error) = std::fs::File::create_new(path)
+        {
+            tracing::warn!("could not acknowledge preview startup: {error}");
+        }
         cx.set_global(state);
         cx.on_app_quit(|cx| {
             tracing::info!("quitting");
