@@ -92,8 +92,7 @@ pub fn handles(request: &Request) -> bool {
     )
 }
 
-/// On the Mac: starts the trackpad capture and input tap now, so a missing permission shows up
-/// at startup rather than at the first connection.
+/// 在 Mac 启动时安装事件监听器，以便在首次连接前提示缺少的权限。
 pub fn prepare(settings: &TouchSettings) {
     #[cfg(target_os = "macos")]
     if let Err(e) = mac::Local::get(settings) {

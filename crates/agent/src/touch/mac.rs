@@ -18,24 +18,25 @@ use crate::proto::{Request, Response};
 
 /// How long the PC gets to take control before the Mac keeps it.
 const ENTER_TIMEOUT: Duration = Duration::from_secs(1);
-/// How often a connection without Accessibility permission checks for it again.
-const PERMISSION_RECHECK: Duration = Duration::from_secs(2);
+/// 等待权限或触控设备恢复后的重试间隔。
+const CAPTURE_RECHECK: Duration = Duration::from_secs(2);
 
 const NO_PERMISSION: &str = "the Mac needs Accessibility permission for the trackpad and \
     keyboard to control the PC: in System Settings → Privacy & Security → Accessibility, turn \
     on crossglide (when it starts at login) or Terminal (when it's started from a terminal). \
     Touch starts by itself once it's allowed";
 
-/// The Mac's trackpad capture and input tap. They start once and run for the life of the
-/// process, across connections (and agent restarts from the tray); each connection's
-/// session takes their events in turn.
+/// 事件监听和事件队列由整个进程共用，采集设备由消费队列的会话独占。
 pub struct Local {
     settings: TouchSettings,
+    events: tokio::sync::Mutex<mpsc::UnboundedReceiver<TapEvent>>,
+    open_capture: Box<dyn Fn() -> Result<Box<dyn Capture>, String> + Send + Sync>,
+}
+
+struct MacCapture {
     capture: mac::Capture,
     shared: Arc<Shared>,
-    /// Where frames go while the PC has control.
     conn: Arc<Mutex<Option<Connection>>>,
-    events: tokio::sync::Mutex<mpsc::UnboundedReceiver<TapEvent>>,
 }
 
 /// Started once; a failed start isn't kept, so it's tried again once the permission is there.
@@ -44,8 +45,7 @@ static LOCAL: Mutex<Option<Arc<Local>>> = Mutex::new(None);
 static PROMPTED: AtomicBool = AtomicBool::new(false);
 
 impl Local {
-    /// Starts the capture and tap the first time it succeeds; later calls return the same
-    /// ones, with the first start's settings (changed settings need a restart).
+    /// 首次成功安装的监听器保留启动时的设置。
     pub fn get(settings: &TouchSettings) -> Result<Arc<Self>, String> {
         let mut local = LOCAL.lock().unwrap();
         if let Some(local) = &*local {
@@ -61,9 +61,34 @@ impl Local {
             return Err(NO_PERMISSION.into());
         }
         let shared = Arc::new(Shared::default());
-        let conn: Arc<Mutex<Option<Connection>>> = Arc::default();
+        let seq = Arc::new(AtomicU16::new(0));
         let (events, receiver) = mpsc::unbounded_channel();
-        let seq = AtomicU16::new(0);
+        mac::start_tap(
+            settings.hotkey,
+            settings.edges.clone(),
+            shared.clone(),
+            move |event| {
+                let _ = events.send(event);
+            },
+        )?;
+        info!(
+            "touch: push the pointer through the {} side of the screen, or press the \
+             hotkey, to control the PC",
+            sides(&settings.edges)
+        );
+        Ok(Self {
+            settings,
+            open_capture: Box::new(move || {
+                Ok(Box::new(MacCapture::open(shared.clone(), seq.clone())?))
+            }),
+            events: tokio::sync::Mutex::new(receiver),
+        })
+    }
+}
+
+impl MacCapture {
+    fn open(shared: Arc<Shared>, seq: Arc<AtomicU16>) -> Result<Self, String> {
+        let conn: Arc<Mutex<Option<Connection>>> = Arc::default();
         let capture = mac::open_capture({
             let shared = shared.clone();
             let conn = conn.clone();
@@ -85,30 +110,16 @@ impl Local {
                 }
             }
         })?;
-        mac::start_tap(
-            settings.hotkey,
-            settings.edges.clone(),
-            shared.clone(),
-            move |event| {
-                let _ = events.send(event);
-            },
-        )?;
-        info!(
-            "touch: push the pointer through the {} side of the screen, or press the \
-             hotkey, to control the PC",
-            sides(&settings.edges)
-        );
         Ok(Self {
-            settings,
             capture,
             shared,
             conn,
-            events: tokio::sync::Mutex::new(receiver),
         })
     }
 }
 
 trait Capture: Send + Sync {
+    fn is_running(&self) -> bool;
     fn generation(&self) -> Option<u64>;
     fn location(&self) -> Option<Rect>;
     fn activate(&self, conn: &Connection);
@@ -117,7 +128,11 @@ trait Capture: Send + Sync {
     fn edge_handled(&self);
 }
 
-impl Capture for Local {
+impl Capture for MacCapture {
+    fn is_running(&self) -> bool {
+        self.capture.is_running()
+    }
+
     fn generation(&self) -> Option<u64> {
         let generation = self.shared.interruptions();
         (mac::accessibility_trusted(false)
@@ -251,46 +266,76 @@ pub async fn serve_when_ready(
 ) {
     let mut registration = Registration::new(&session.conn);
     let local = loop {
-        let why = match Local::get(settings) {
+        match Local::get(settings) {
             Ok(local) => break local,
-            Err(e) => e,
-        };
-        let retry = tokio::time::sleep(PERMISSION_RECHECK);
-        tokio::pin!(retry);
-        loop {
-            tokio::select! {
-                _ = registration.route.replaced.cancelled() => return,
-                _ = session.conn.closed() => return,
-                _ = &mut retry => break,
-                command = registration.commands.recv() => {
-                    let Some((target, reply)) = command else { return };
-                    let _ = reply.send(match target {
-                        OwnerTarget::Mac => Ok(()),
-                        OwnerTarget::Windows => Err(anyhow::anyhow!(why.clone())),
-                    });
-                }
-                request = requests.recv() => {
-                    let Some((_, reply)) = request else { return };
-                    let _ = reply.send(Response::Error { message: why.clone() });
+            Err(why) => {
+                if !wait_to_retry(&session, &mut requests, &mut registration, &why).await {
+                    return;
                 }
             }
         }
     };
+    let _exclusive = CAPTURE_IN_USE.lock().await;
     let mut events = local.events.lock().await;
-    if registration.route.replaced.is_cancelled() {
-        return;
+    while !registration.route.replaced.is_cancelled() && session.conn.close_reason().is_none() {
+        match (local.open_capture)() {
+            Ok(capture) => {
+                while events.try_recv().is_ok() {}
+                capture.edge_handled();
+                if run(
+                    &*capture,
+                    &local.settings,
+                    &session,
+                    &mut requests,
+                    &mut events,
+                    &mut registration,
+                )
+                .await
+                    == CaptureExit::SessionEnded
+                {
+                    return;
+                }
+            }
+            Err(why) => {
+                if !wait_to_retry(&session, &mut requests, &mut registration, &why).await {
+                    return;
+                }
+            }
+        }
     }
-    while events.try_recv().is_ok() {}
-    local.edge_handled();
-    run(
-        &*local,
-        &local.settings,
-        session,
-        requests,
-        &mut events,
-        registration,
-    )
-    .await;
+}
+
+async fn wait_to_retry(
+    session: &Session,
+    requests: &mut mpsc::Receiver<Handled>,
+    registration: &mut Registration,
+    why: &str,
+) -> bool {
+    let retry = tokio::time::sleep(CAPTURE_RECHECK);
+    tokio::pin!(retry);
+    loop {
+        tokio::select! {
+            _ = registration.route.replaced.cancelled() => return false,
+            _ = session.conn.closed() => return false,
+            _ = &mut retry => return true,
+            command = registration.commands.recv() => {
+                let Some((target, reply)) = command else { return false };
+                let _ = reply.send(match target {
+                    OwnerTarget::Mac => Ok(()),
+                    OwnerTarget::Windows => Err(anyhow::anyhow!(why.to_owned())),
+                });
+            }
+            request = requests.recv() => {
+                let Some((request, reply)) = request else { return false };
+                // 对端可能在采集停止时已发起返回，仍需确认本机已释放。
+                let response = match request {
+                    Request::TouchReturn { .. } => Response::Ok,
+                    _ => Response::Error { message: why.to_owned() },
+                };
+                let _ = reply.send(response);
+            }
+        }
+    }
 }
 
 struct Pending {
@@ -315,8 +360,8 @@ impl Pending {
     }
 }
 
-struct Handoff<'a, C: Capture> {
-    capture: &'a C,
+struct Handoff<'a> {
+    capture: &'a dyn Capture,
     session: &'a Session,
     active: bool,
     // 在 TouchEnter 前预留释放消息的位置，队列满时取消任务也可以通知对端。
@@ -324,7 +369,7 @@ struct Handoff<'a, C: Capture> {
     pending: Option<Pending>,
 }
 
-impl<C: Capture> Handoff<'_, C> {
+impl Handoff<'_> {
     fn release_local(&mut self) {
         if self.active {
             self.capture.deactivate();
@@ -453,25 +498,30 @@ impl<C: Capture> Handoff<'_, C> {
     }
 }
 
-impl<C: Capture> Drop for Handoff<'_, C> {
+impl Drop for Handoff<'_> {
     fn drop(&mut self) {
         self.release();
         self.capture.edge_handled();
     }
 }
 
+#[derive(PartialEq)]
+enum CaptureExit {
+    Stopped,
+    SessionEnded,
+}
+
 async fn run(
-    capture: &impl Capture,
+    capture: &dyn Capture,
     settings: &TouchSettings,
-    session: Session,
-    mut requests: mpsc::Receiver<Handled>,
+    session: &Session,
+    requests: &mut mpsc::Receiver<Handled>,
     events: &mut mpsc::UnboundedReceiver<TapEvent>,
-    mut registration: Registration,
-) {
-    let _exclusive = CAPTURE_IN_USE.lock().await;
+    registration: &mut Registration,
+) -> CaptureExit {
     let mut handoff = Handoff {
         capture,
-        session: &session,
+        session,
         active: false,
         leave: None,
         pending: None,
@@ -482,6 +532,7 @@ async fn run(
             _ = registration.route.replaced.cancelled() => break,
             _ = session.conn.closed() => break,
             _ = health.tick() => {
+                if !capture.is_running() { return CaptureExit::Stopped; }
                 if handoff.leave.is_some() && capture.generation().is_none() { handoff.release(); }
             }
             request = requests.recv() => {
@@ -535,6 +586,7 @@ async fn run(
             }
         }
     }
+    CaptureExit::SessionEnded
 }
 
 #[cfg(test)]
@@ -553,7 +605,7 @@ mod tests {
     use tokio::task::JoinHandle;
     use tokio::time::timeout;
 
-    use super::{Capture, Registration, run};
+    use super::{Capture, LOCAL, Local};
     use crate::clock::SessionClock;
     use crate::config::Role;
     use crate::control::{self, Control, Handled};
@@ -576,15 +628,18 @@ mod tests {
     };
 
     struct TestCapture {
+        running: AtomicBool,
         available: AtomicBool,
         interruptions: AtomicU64,
         active: AtomicBool,
     }
 
-    impl Capture for TestCapture {
+    impl Capture for Arc<TestCapture> {
+        fn is_running(&self) -> bool {
+            self.running.load(SeqCst)
+        }
         fn generation(&self) -> Option<u64> {
-            self.available
-                .load(SeqCst)
+            (self.is_running() && self.available.load(SeqCst))
                 .then(|| self.interruptions.load(SeqCst))
         }
         fn location(&self) -> Option<Rect> {
@@ -598,6 +653,51 @@ mod tests {
         }
         fn place_pointer(&self, _: Edge, _: f64) {}
         fn edge_handled(&self) {}
+    }
+
+    struct TestMac {
+        settings: TouchSettings,
+        tap: mpsc::UnboundedSender<TapEvent>,
+        allow_open: Arc<AtomicBool>,
+        opened: watch::Receiver<Option<Arc<TestCapture>>>,
+    }
+
+    impl TestMac {
+        fn new(edges: Vec<Edge>) -> Self {
+            let (tap, events) = mpsc::unbounded_channel();
+            let (started, opened) = watch::channel(None);
+            let allow_open = Arc::new(AtomicBool::new(true));
+            let allowed = allow_open.clone();
+            let local = Arc::new(Local {
+                settings: TouchSettings {
+                    edges,
+                    hotkey: Hotkey::DEFAULT.parse().unwrap(),
+                    command: CommandKey::Win,
+                },
+                events: tokio::sync::Mutex::new(events),
+                open_capture: Box::new(move || {
+                    if !allowed.load(SeqCst) {
+                        return Err("触控板暂不可用".into());
+                    }
+                    let capture = Arc::new(TestCapture {
+                        running: AtomicBool::new(true),
+                        available: AtomicBool::new(true),
+                        interruptions: AtomicU64::new(0),
+                        active: AtomicBool::new(false),
+                    });
+                    started.send_replace(Some(capture.clone()));
+                    Ok(Box::new(capture))
+                }),
+            });
+            let settings = local.settings.clone();
+            *LOCAL.lock().unwrap() = Some(local);
+            Self {
+                settings,
+                tap,
+                allow_open,
+                opened,
+            }
+        }
     }
 
     struct Peer {
@@ -616,6 +716,10 @@ mod tests {
 
     impl Peer {
         async fn connect(edges: Vec<Edge>) -> Self {
+            Self::on_mac(&mut TestMac::new(edges)).await
+        }
+
+        async fn on_mac(mac_input: &mut TestMac) -> Self {
             let address = "127.0.0.1:0".parse().unwrap();
             let [mac, pc] = std::array::from_fn(|_| Identity::generate().unwrap());
             let server = Endpoint::server(tls::server_config(&mac).unwrap(), address).unwrap();
@@ -642,38 +746,23 @@ mod tests {
             tokio::spawn(mac_io);
             tokio::spawn(pc_io);
 
-            let capture = Arc::new(TestCapture {
-                available: AtomicBool::new(true),
-                interruptions: AtomicU64::new(0),
-                active: AtomicBool::new(false),
-            });
             let (mac_handler, requests) = mpsc::channel(8);
-            let (tap, mut events) = mpsc::unbounded_channel();
             let session = Session {
                 conn: mac_conn.clone(),
                 control: control.clone(),
                 peer: "回环对端".into(),
             };
-            let registration = Registration::new(&session.conn);
-            let task = tokio::spawn({
-                let capture = capture.clone();
-                async move {
-                    let settings = TouchSettings {
-                        edges,
-                        hotkey: Hotkey::DEFAULT.parse().unwrap(),
-                        command: CommandKey::Win,
-                    };
-                    run(
-                        &*capture,
-                        &settings,
-                        session,
-                        requests,
-                        &mut events,
-                        registration,
-                    )
-                    .await;
-                }
+            let settings = mac_input.settings.clone();
+            mac_input.opened.borrow_and_update();
+            let task = tokio::spawn(async move {
+                crate::touch::serve(session, Some(&settings), true, requests).await;
             });
+            timeout(Duration::from_secs(5), mac_input.opened.changed())
+                .await
+                .expect("会话应打开采集设备")
+                .unwrap();
+            let capture = mac_input.opened.borrow_and_update().clone().unwrap();
+            let tap = mac_input.tap.clone();
             Self {
                 pc: InjectionSession::new(TestInjector {
                     active: false,
@@ -739,7 +828,7 @@ mod tests {
             assert!(!self.pc.device.active);
         }
 
-        async fn edge_return(&mut self, id: u8) -> EdgeReturn {
+        async fn press_input(&mut self, id: u8) -> Frame {
             let frame = Frame {
                 button: true,
                 contacts: vec![Contact {
@@ -770,7 +859,10 @@ mod tests {
             );
             assert!(self.pc.device.active);
             assert_eq!(self.pc.device.input.output.keys, [(0x1e, true)]);
-            let back = self.pc.edge_return(Edge::Right, 0.5);
+            frame
+        }
+
+        fn assert_released(&mut self, frame: Frame) {
             assert!(!self.pc.device.active);
             let output = &mut self.pc.device.input.output;
             assert_eq!(
@@ -783,6 +875,12 @@ mod tests {
             released.button = false;
             released.contacts[0].tip = false;
             assert_eq!(reports[1], report::touchpad(&released));
+        }
+
+        async fn edge_return(&mut self, id: u8) -> EdgeReturn {
+            let frame = self.press_input(id).await;
+            let back = self.pc.edge_return(Edge::Right, 0.5);
+            self.assert_released(frame);
             back
         }
 
@@ -909,13 +1007,121 @@ mod tests {
             .unwrap();
     }
 
+    // 归属、提示和当前会话均为进程状态。两个回环测试各自独占这些入口。
+    static SESSION_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn hints() -> watch::Receiver<Option<Hint>> {
+        static HINTS: std::sync::LazyLock<watch::Receiver<Option<Hint>>> =
+            std::sync::LazyLock::new(|| {
+                let (tx, rx) = watch::channel(None);
+                on_hint(move |value| {
+                    tx.send_replace(value);
+                });
+                rx
+            });
+        HINTS.clone()
+    }
+
+    #[tokio::test]
+    async fn stopped_trackpad_recovers_across_sessions() {
+        let _exclusive = SESSION_TEST.lock().await;
+        let hint = hints();
+        let mut owner = subscribe_owner();
+        let mut mac = TestMac::new(vec![Edge::Left]);
+        let mut peer = Peer::on_mac(&mut mac).await;
+        let push = TapEvent::Edge {
+            edge: Edge::Left,
+            along: 0.25,
+            display: DISPLAY,
+        };
+        let enter = Request::TouchEnter {
+            entry: Some((Edge::Right, 0.25)),
+            returns: vec![Edge::Right],
+        };
+        let windows = InputOwner::Windows {
+            edge: Some(Edge::Left),
+            display: DISPLAY,
+        };
+        let strip = Some(Hint {
+            edge: Edge::Left,
+            display: DISPLAY,
+        });
+        peer.tap.send(push).unwrap();
+        assert_eq!(peer.handle(enter.clone()).await, Response::Ok);
+        wait_owner(&mut owner, windows).await;
+        assert_eq!(*hint.borrow(), strip);
+
+        let pressed = peer.press_input(1).await;
+        mac.allow_open.store(false, SeqCst);
+        peer.capture.running.store(false, SeqCst);
+        assert_eq!(peer.handle(Request::TouchLeave).await, Response::Ok);
+        wait_owner(&mut owner, InputOwner::Mac).await;
+        peer.assert_released(pressed);
+        assert!(!peer.capture.active.load(SeqCst));
+        assert_eq!(*hint.borrow(), None);
+        assert!(request_owner(OwnerTarget::Windows).await.is_err());
+        let (reply, answer) = oneshot::channel();
+        peer.mac_handler
+            .send((
+                Request::TouchReturn {
+                    edge: Edge::Right,
+                    along: 0.5,
+                },
+                reply,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(answer.await.unwrap(), Response::Ok);
+
+        // 原连接内重试，旧句柄保持停止，新句柄必须等到新的确认才能接管。
+        mac.allow_open.store(true, SeqCst);
+        timeout(Duration::from_secs(5), mac.opened.changed())
+            .await
+            .expect("旧句柄停止后应重新打开设备")
+            .unwrap();
+        let replacement = mac.opened.borrow_and_update().clone().unwrap();
+        peer.tap.send(push).unwrap();
+        let reply = peer.expect(enter).await;
+        assert_eq!(*owner.borrow(), InputOwner::Mac);
+        assert!(!replacement.active.load(SeqCst));
+        reply.send(Response::Ok).unwrap();
+        wait_owner(&mut owner, windows).await;
+        assert!(replacement.active.load(SeqCst));
+        assert!(!peer.capture.active.load(SeqCst));
+        assert_eq!(*hint.borrow(), strip);
+
+        // 再次停止后，通过同一份 Local 缓存重连并使用原有快捷键。
+        mac.allow_open.store(false, SeqCst);
+        replacement.running.store(false, SeqCst);
+        peer.leave().await;
+        wait_owner(&mut owner, InputOwner::Mac).await;
+        assert_eq!(*hint.borrow(), None);
+        peer.conn.close(0u32.into(), b"disconnect");
+        peer.task.await.unwrap();
+        mac.allow_open.store(true, SeqCst);
+        let mut next = Peer::on_mac(&mut mac).await;
+        mac.tap.send(TapEvent::Hotkey).unwrap();
+        let reply = next
+            .expect(Request::TouchEnter {
+                entry: None,
+                returns: vec![Edge::Right],
+            })
+            .await;
+        assert_eq!(*owner.borrow(), InputOwner::Mac);
+        reply.send(Response::Ok).unwrap();
+        wait_owner(&mut owner, windows).await;
+        assert!(next.capture.active.load(SeqCst));
+        assert!(!replacement.active.load(SeqCst));
+        assert_eq!(*hint.borrow(), strip);
+        next.conn.close(0u32.into(), b"disconnect");
+        next.task.await.unwrap();
+    }
+
     #[tokio::test]
     async fn ownership_follows_only_the_current_confirmed_session() {
+        let _exclusive = SESSION_TEST.lock().await;
         timeout(Duration::from_secs(30), async {
-            let (hint_tx, hint) = watch::channel(None);
-            on_hint(move |value| {
-                hint_tx.send_replace(value);
-            });
+            let hint = hints();
             let mut owner = subscribe_owner();
             assert_eq!(*owner.borrow_and_update(), InputOwner::Mac);
             assert!(request_owner(OwnerTarget::Windows).await.is_err());
