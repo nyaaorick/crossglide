@@ -52,14 +52,19 @@ impl Control {
     }
 
     pub async fn request(&self, body: Request) -> Result<Reply> {
+        self.begin_request(body).await?.await
+            .map_err(|_| anyhow!("the control stream closed before the answer"))
+    }
+
+    /// Queue a request in stream order while allowing the caller to handle local events
+    /// (including a release) before its answer arrives.
+    pub(crate) async fn begin_request(&self, body: Request) -> Result<oneshot::Receiver<Reply>> {
         let (reply, answer) = oneshot::channel();
         self.requests
             .send(Outgoing { body, reply })
             .await
             .map_err(|_| anyhow!("the control stream is closed"))?;
-        answer
-            .await
-            .map_err(|_| anyhow!("the control stream closed before the answer"))
+        Ok(answer)
     }
 }
 
