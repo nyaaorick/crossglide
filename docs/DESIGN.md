@@ -101,14 +101,12 @@ Each machine has its own self-signed certificate and trusts only the other machi
 Both machines run the same Rust UI code. There's no Swift, Qt or web frontend.
 
 - **Menu bar / tray:** `tray-icon`, which becomes the macOS menu bar icon and the Windows tray icon from one codebase.
-- **Settings and log viewer:** `egui`, pure Rust, suited to forms and log views (planned). `Slint` is the fallback if a more polished look matters later; it adds its own markup language.
+- **Connection panel (Mac)** — GPUI owns the main-thread application loop. The tray reads the in-process agent’s status watch every 500 ms and sends the same headline and detail to the menu and open panel. Selecting the menu item activates the existing window or creates one. Closing it leaves the menu and agent alive. Quitting cancels the agent and waits for shutdown. Windows keeps its tao event loop and driver installer.
 - **macOS-only bits:** permissions onboarding (Accessibility, Input Monitoring), login item, raw touch capture, through `objc2` or plain C calls. There are only a few of these.
-- **Edge hint (Mac):** when the pointer leaves through a screen edge, a thin frosted-glass strip covers that edge for as long as the PC has control. It's one borderless, click-through window in the tray app's own event loop, with the blur from a Rust crate (`window-vibrancy`, or `objc2-app-kit` directly): no Swift or Objective-C files. A fixed width, no text, no icons, no settings.
+- **Edge hint (Mac):** when the pointer leaves through a screen edge, a thin frosted-glass strip covers that edge for as long as the PC has control. It's one borderless, click-through window in the tray app's own event loop, with an AppKit visual effect view. Touch callbacks enqueue hint events on the GPUI loop independently of panel and menu actions. A fixed width, no text, no icons, no settings.
 - **Start at login:** a menu item on both OSes (a `Run` registry value on Windows, a LaunchAgent on the Mac).
 - **Install touchpad driver (Windows only):** a tray menu item that installs the virtual touchpad driver, so the PC needs no PowerShell script or build tools. The menu is the same on both OSes: on the Mac the item is greyed out and labelled "(Windows only)", the way *Start at login* is greyed out where it isn't supported. Only the installer behind it is Windows code. See [Installing the driver from the tray](#installing-the-driver-from-the-tray).
 - **Thin by design:** the UI only displays state and calls agent functions (`pair()`, `set_config()`, `tail_logs()`, …). No logic lives in the UI.
-
-Trade-off accepted: the Mac settings window won't look fully native. For a menu-bar tool that's opened occasionally, one codebase is worth more.
 
 ## Windows side
 
@@ -252,13 +250,17 @@ An ESP32-S3 plugged into the PC's USB port can appear as a keyboard, mouse or ev
 
 GPL-2.0-only for the whole project. It was chosen while Crossglide was planned as a Deskflow fork; no Deskflow code is in it now, so the licence is free to be reconsidered ([Open questions](#open-questions)). macOS 测试包随附锁定依赖的许可声明。公开分发前须解决 GPL-2.0-only 与 Apache-2.0 依赖的兼容问题。
 
+The macOS UI target uses the upstream Zed Industries `gpui` crate from crates.io. Cargo.lock pins 0.2.2. Default features are disabled. `font-kit` supplies Mac text rendering and `runtime_shaders` compiles the embedded Metal shader source at runtime, so source builds need no standalone Metal shader compiler. The native hint and accessory activation use `objc2`, `objc2-app-kit` and `objc2-foundation`. [GPUI 0.2.2 package and features](https://docs.rs/crate/gpui/0.2.2/features)
+
+GPUI 0.2.2 ships under Apache-2.0. Crossglide remains GPL-2.0-only. Developers can build and run the combined executable privately from source. Distributing a linked Mac binary requires resolving the incompatibility between these licenses, for example by obtaining an appropriate exception from the relevant rights holders. A local build, signature or archive of dependency notices does not grant that permission. [GNU license compatibility guidance](https://www.gnu.org/licenses/license-list.html#apache2)
+
 ## Decisions
 
 | Decision | Chosen | Rejected, and why |
 | --- | --- | --- |
 | Languages | Rust for all code except the Windows driver, which is C | Swift (Mac-only, needs a Swift ↔ Rust bridge, second UI) |
 | Deskflow | None of its code or protocol: keys, touch and switching are Crossglide's own, in Rust. It was vendored as a submodule until 2026-09-30, when nothing used it | Keeping its C++ core (a second language and build system, and its protocol can't carry touch frames); staying protocol-compatible (limits every new feature) |
-| UI | One Rust UI (`tray-icon` + `egui`) on both OSes | Qt, Tauri (adds a web frontend) |
+| UI | Shared Rust tray menu and agent state, GPUI on macOS, tao on Windows | Qt, Tauri (adds a web frontend) |
 | Licence | GPL-2.0-only；macOS 测试包收集依赖声明 | 公开发行前须解决与 Apache-2.0 依赖的兼容性 |
 | Transport | QUIC (`quinn`) over UDP: keys on a reliable stream, touch and audio as datagrams | Raw UDP (no encryption or reliable streams), TCP (head-of-line blocking) |
 | Audio | `cpal` + libopus, own jitter buffer | SonoBus (GPL-3.0, JUCE, built for multi-party) |
