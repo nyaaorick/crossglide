@@ -13,7 +13,7 @@ Keep the private SSH key on the owner's signing machine. CI test keys, GitHub ve
 
 ## Approve a version
 
-Review the exact commit and its release build inputs. The workspace version, the UI package's inherited version and its local entry in `Cargo.lock` must agree. Use a fresh version for new bytes. On the signing machine, set the variables below to the reviewed version, full commit ID and signing key path. In a POSIX shell, create and publish the annotated tag with the approved targets on a single line.
+Review the exact commit and its release build inputs. Each workspace crate inherits the workspace version and must have one local entry in `Cargo.lock` at that version. Use a fresh version for new bytes. On the signing machine, set the variables below to the reviewed version, full commit ID and signing key path. In a POSIX shell, create and publish the annotated tag with the approved targets on a single line.
 
 ```sh
 tag="personal/v$version"

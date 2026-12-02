@@ -40,14 +40,18 @@ class PreviewTest(unittest.TestCase):
                                        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull,
                                             "GIT_CONFIG_NOSYSTEM": "1"}).strip()
 
-    def release(self, version, workspace=None, lock=None, **tag_options):
-        ui = self.repo / "crates/ui"
-        ui.mkdir(parents=True, exist_ok=True)
-        (ui / "Cargo.toml").write_text('[package]\nname="crossglide-ui"\nversion.workspace=true\n')
-        (self.repo / "Cargo.toml").write_text(f'[workspace.package]\nversion="{workspace or version}"\n')
-        (self.repo / "Cargo.lock").write_text(
-            f'[[package]]\nname="crossglide-ui"\nversion="{lock or version}"\n')
-        self.git("add", "Cargo.toml", "Cargo.lock", "crates/ui/Cargo.toml")
+    def release(self, version, workspace=None, lock=None, agent_lock=None, **tag_options):
+        packages = []
+        for crate, locked_version in [("ui", lock or version), ("agent", agent_lock or version)]:
+            directory = self.repo / "crates" / crate
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "Cargo.toml").write_text(
+                f'[package]\nname="crossglide-{crate}"\nversion.workspace=true\n')
+            packages.append(f'[[package]]\nname="crossglide-{crate}"\nversion="{locked_version}"\n')
+        (self.repo / "Cargo.toml").write_text(
+            f'[workspace]\nmembers=["crates/*"]\n[workspace.package]\nversion="{workspace or version}"\n')
+        (self.repo / "Cargo.lock").write_text("".join(packages))
+        self.git("add", "Cargo.toml", "Cargo.lock", "crates/ui/Cargo.toml", "crates/agent/Cargo.toml")
         self.git("commit", "-qm", version)
         self.tag(version, **tag_options)
         return self.git("rev-parse", "HEAD")
@@ -80,6 +84,10 @@ class PreviewTest(unittest.TestCase):
         self.tag(version)
         self.prepare(version)
         self.assertEqual(self.prepared, [(version, self.target, commit)])
+
+    def test_stale_agent_lock_version(self):
+        self.release("0.1.0", agent_lock="0.1.1")
+        self.rejected("0.1.0")
 
     def test_upgrade(self):
         first = self.release("0.1.9")

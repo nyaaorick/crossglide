@@ -117,13 +117,28 @@ def check_version(checkout, version):
         with (checkout / path).open("rb") as stream:
             return tomllib.load(stream)
 
-    workspace = read("Cargo.toml")["workspace"]["package"]["version"]
-    ui = read("crates/ui/Cargo.toml")["package"]
-    local_ui = [p["version"] for p in read("Cargo.lock")["package"]
-                if p["name"] == "crossglide-ui" and "source" not in p]
-    if (workspace != version or ui["name"] != "crossglide-ui"
-            or ui["version"] != {"workspace": True} or local_ui != [version]):
-        raise Rejected("Signed version differs from the locked workspace UI version")
+    workspace = read("Cargo.toml")["workspace"]
+    if workspace["package"]["version"] != version:
+        raise Rejected("Signed version differs from the workspace version")
+
+    local_versions = {}
+    for package in read("Cargo.lock")["package"]:
+        if "source" not in package:
+            local_versions.setdefault(package["name"], []).append(package["version"])
+
+    members = set()
+    for pattern in workspace["members"]:
+        if Path(pattern).anchor or ".." in Path(pattern).parts:
+            raise Rejected("Workspace members must be inside the signed checkout")
+        members.update(checkout.glob(pattern))
+    ui = checkout / "crates/ui"
+    if ui not in members or read(ui / "Cargo.toml")["package"]["name"] != "crossglide-ui":
+        raise Rejected("Expected the Crossglide UI workspace member")
+    for member in members:
+        package = read(member / "Cargo.toml")["package"]
+        name = package["name"]
+        if package["version"] != {"workspace": True} or local_versions.get(name) != [version]:
+            raise Rejected(f"Workspace member {name} must inherit and lock version {version}")
 
 
 @contextmanager
