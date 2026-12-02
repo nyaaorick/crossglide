@@ -58,7 +58,10 @@ def build(version, destination):
     if os.path.lexists(destination):
         raise FileExistsError(destination)
     with preview_source.verified_source(version) as source:
-        env = dict(os.environ, CROSSGLIDE_SIGN_IDENTITY="-")
+        # package.py copies the executable after Cargo releases its build lock.
+        # Keep other local builds from replacing it between those operations.
+        env = dict(os.environ, CROSSGLIDE_SIGN_IDENTITY="-",
+                   CARGO_TARGET_DIR=str(source.checkout.parent / "cargo-target"))
         env.pop("CROSSGLIDE_NOTARY_PROFILE", None)
         subprocess.run([sys.executable, "-I", "packaging/macos/package.py"],
                        check=True, cwd=source.checkout, env=env)
