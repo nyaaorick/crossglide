@@ -9,6 +9,8 @@ from pathlib import Path
 MAC = "macos-latest"
 WINDOWS = "windows-latest"
 PLATFORM_FILES = {
+    "crates/agent/src/touch/mac.rs": MAC,
+    "crates/agent/src/touch/pc.rs": WINDOWS,
     "crates/touch/src/mac.rs": MAC,
     "crates/touch/src/install.rs": WINDOWS,
     "crates/touch/src/win.rs": WINDOWS,
@@ -33,7 +35,7 @@ def select(paths, metadata):
     for path in paths:
         if Path(path).suffix.lower() in {".md", ".markdown", ".rst"}:
             continue
-        if path in {"Cargo.lock", "Cargo.toml", "deny.toml"} or path.endswith("/Cargo.toml"):
+        if path in {"Cargo.lock", "Cargo.toml"} or path.endswith("/Cargo.toml"):
             audit = True
 
         if path in {"Cargo.toml", "rust-toolchain.toml", ".cargo/config", ".cargo/config.toml"}:

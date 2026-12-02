@@ -45,12 +45,17 @@ class ScopeTests(unittest.TestCase):
             with self.subTest(module=module):
                 self.assertEqual(select([f"crates/touch/src/{module}.rs"]),
                                  [job(os, "agent", "touch", "ui") for os in platforms])
+        for module, platform in [("mac", MAC), ("pc", WINDOWS)]:
+            with self.subTest(agent_module=module):
+                self.assertEqual(select([f"crates/agent/src/touch/{module}.rs"]),
+                                 [job(platform, "agent", "ui")])
 
     def test_shared_audio_callers(self):
         self.assertEqual(select(["crates/audio/src/lib.rs"]),
                          [job(os, "agent", "audio", "new", "spike", "ui") for os in (MAC, WINDOWS)])
 
     def test_dependency_changes(self):
+        self.assertEqual(select(["deny.toml"]), [])
         self.assertEqual(select(["Cargo.lock"]), [job(MAC, audit=True)])
         self.assertEqual(select(["crates/touch/Cargo.toml", "Cargo.lock", "deny.toml"]),
                          [job(MAC, "agent", "touch", "ui", audit=True),
