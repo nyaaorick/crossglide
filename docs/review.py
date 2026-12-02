@@ -1,6 +1,7 @@
 """Project review gate. Run with prepare REQUEST or conclude REQUEST REPORT."""
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -8,6 +9,15 @@ from pathlib import Path
 
 LOCAL_VERDICTS = ("PASS", "FAIL")
 LOCAL_REPORT_KEYS = {"head_sha", "spec_sha", "verdict", "summary", "blockers", "evidence"}
+
+
+def evidence_names_path(path, evidence):
+    # Allow prose, Markdown quoting, and file:line references around a repository path.
+    reference = re.compile(
+        r"""(?:^|[\s`'"(\[])(?:\./)?""" + re.escape(path)
+        + r"""(?::\d+(?::\d+)?)?(?=$|[\s`'")\]]|[.,:;!?](?:\s|$))"""
+    )
+    return any(reference.search(item) for item in evidence)
 
 
 def validate(req, rep):
@@ -55,7 +65,7 @@ def main(args):
                                         text=True).strip())
         paths = subprocess.check_output(["git", "diff", "--name-only", "-z", base, request["HEAD_SHA"], "--"])
         changed = [name.decode("utf-8", "replace") for name in paths.split(b"\0") if name]
-        if changed and not any(path in evidence for evidence in report["evidence"] for path in changed):
+        if changed and not any(evidence_names_path(path, report["evidence"]) for path in changed):
             raise ValueError("evidence must name a changed file and describe the behavior inspected or check run")
         print(json.dumps({"verdict": report["verdict"]}))
         return
