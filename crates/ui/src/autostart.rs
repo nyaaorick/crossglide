@@ -158,7 +158,11 @@ mod platform {
                 _ => Ok(()),
             };
         }
-        set_plist(&login_target(&super::exe()?)?)
+        enable(&super::exe()?)
+    }
+
+    fn enable(exe: &Path) -> Result<()> {
+        set_plist(&login_target(exe)?)
     }
 
     fn set_plist(exe: &Path) -> Result<()> {
@@ -194,6 +198,21 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        // 由 verify.py 运行，使用解包后的程序路径和独立 HOME。
+        #[test]
+        #[ignore = "需要测试安装目录"]
+        fn toggle_installed_login() {
+            let home = PathBuf::from(std::env::var_os("CROSSGLIDE_TEST_HOME").unwrap());
+            assert_eq!(dirs::home_dir().unwrap(), home);
+            let exe = home.join("Applications/Crossglide.app/Contents/MacOS/crossglide");
+            assert!(exe.is_file());
+            if enabled() {
+                set(false).unwrap();
+            } else {
+                enable(&exe).unwrap();
+            }
+        }
 
         #[test]
         fn login_uses_the_installed_executable() {

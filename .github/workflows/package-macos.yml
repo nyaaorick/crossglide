@@ -1,5 +1,6 @@
 name: 构建 macOS 应用包
 on:
+  pull_request:
   workflow_dispatch:
   workflow_call:
 
@@ -11,11 +12,44 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: python3 packaging/macos/package.py
+      - name: 记录提交并构建测试包
+        run: |
+          git rev-parse HEAD
+          python3 packaging/macos/package.py
+      - name: 限制作业外访问公开仓库的测试包
+        if: github.event.repository.private != true
+        working-directory: target/package-macos
+        run: |
+          umask 077
+          openssl rand -hex 32 > "$RUNNER_TEMP/package-key"
+          for archive in *.zip; do
+            openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/package-key" -in "$archive" -out "$archive.enc"
+            rm "$archive"
+          done
       - uses: actions/upload-artifact@v4
+        id: upload
         with:
           name: Crossglide-macos-${{ runner.arch }}
           path: target/package-macos/*
           if-no-files-found: error
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.upload.outputs.artifact-id }}
+          merge-multiple: true
+          path: target/download-macos
+      - name: 在本作业解密下载的测试包
+        if: github.event.repository.private != true
+        working-directory: target/download-macos
+        run: |
+          for encrypted in *.zip.enc; do
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass file:"$RUNNER_TEMP/package-key" -in "$encrypted" -out "${encrypted%.enc}"
+          done
+      - name: 验收下载产物的安装、登录启动、配对和卸载
+        run: |
+          python3 packaging/macos/verify.py target/download-macos
+          echo "已验收提交 \`$(git rev-parse HEAD)\` 的[测试产物](${{ steps.upload.outputs.artifact-url }})。" >> "$GITHUB_STEP_SUMMARY"
+          cat target/download-macos/*.sha256 >> "$GITHUB_STEP_SUMMARY"

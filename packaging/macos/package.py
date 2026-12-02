@@ -25,6 +25,9 @@ def notices(resources, packages, target):
     tree = output("cargo", "tree", "--locked", "--target", target, "-p", "crossglide-ui",
                   "-e", "normal", "--prefix", "none", "--format", "{p}")
     linked = {line.split(" (")[0] for line in tree.splitlines()}
+    sysroot = Path(output("rustc", "--print", "sysroot"))
+    shutil.copyfile(sysroot / "share/doc/rust/COPYRIGHT-library.html",
+                    resources / "COPYRIGHT-library.html")
     shutil.copyfile(ROOT / "LICENSE", resources / "LICENSE")
     with (resources / "THIRD-PARTY.txt").open("w", encoding="utf-8") as report:
         for pkg in packages:

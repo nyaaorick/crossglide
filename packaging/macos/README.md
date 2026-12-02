@@ -14,12 +14,16 @@ plutil -extract ProgramArguments.0 raw -o - ~/Library/LaunchAgents/com.crossglid
 
 ## 维护者构建与公证
 
-在原生 Mac 上安装 Rust、CMake、Python 3 和 Xcode 命令行工具，运行 `python3 packaging/macos/package.py`。脚本按当前 Rust 主机目标构建锁定的 release 二进制，从 Cargo 元数据读取版本，从 Mach-O 读取架构。默认使用 ad-hoc 测试签名。用 `ditto` 归档并重新解压验证签名后，在 `target/package-macos/` 输出 ZIP、SHA-256 文件和 JSON。CI 可手动触发，也可由同仓库作业通过 `uses: ./.github/workflows/package-macos.yml` 调用，下载名为 `Crossglide-macos-${{ runner.arch }}` 的 Actions 产物。
+在原生 Mac 上安装 Rust、CMake、Python 3 和 Xcode 命令行工具，运行 `python3 packaging/macos/package.py`。脚本按当前 Rust 主机目标构建锁定的 release 二进制，从 Cargo 元数据读取版本，从 Mach-O 读取架构。默认使用 ad-hoc 测试签名。用 `ditto` 归档并重新解压验证签名后，在 `target/package-macos/` 输出 ZIP、SHA-256 文件和 JSON。每次 PR 更新会检出 PR 提交并执行打包。CI 也可手动触发，或由同仓库作业通过 `uses: ./.github/workflows/package-macos.yml` 调用，下载名为 `Crossglide-macos-${{ runner.arch }}` 的 Actions 产物。
+
+作业将测试包上传后按产物 ID 下载，再执行 `python3 packaging/macos/verify.py target/download-macos`。脚本核对 ZIP 校验和、JSON、签名和标准库声明，在两个临时 HOME 启动安装版。它调用与菜单共用的登录项写入和移除函数，核对首次启用后的程序路径，再由隔离的 LaunchAgent 启动安装版，确认两端交换指纹后建立连接，最后清除测试安装。运行记录包含检出的 SHA、产物链接和 ZIP 校验和。本机可对 `target/package-macos` 执行相同的验收，需要已登录的 macOS 图形会话。
+
+私有仓库产物包含可直接验收的 ZIP。为遵守下述公开分发限制，公开仓库作业仅上传校验信息、JSON 和加密的 ZIP，随机密钥仅存于该作业的临时目录。运行结束后可查看验收日志和校验信息；如需另行安装，可检出记录的提交在本机重新构建。
 
 正式签名需要 Apple Developer Program 的 **Developer ID Application** 证书和私钥。先将其导入构建机解锁的钥匙串，允许 `codesign` 访问，再设置 `CROSSGLIDE_SIGN_IDENTITY` 为证书名或指纹。脚本启用 Hardened Runtime 并为证书签名请求时间戳。使用 Xcode 的 `xcrun notarytool store-credentials` 创建钥匙串配置（Apple ID、团队 ID、应用专用密码，或 App Store Connect API 密钥）。将配置名传给 `CROSSGLIDE_NOTARY_PROFILE`，脚本提交 ZIP、等待结果、装订并验证票据，再生成最终 ZIP 和校验信息。凭据由发布环境注入。可在干净 Mac 上用 `spctl --assess --type execute --verbose Crossglide.app` 核对正式包。
 
 ## 随包许可与公开发布条件
 
-`Contents/Resources/LICENSE` 是 Crossglide 的 GPL-2.0-only 许可。`THIRD-PARTY.txt` 按当前目标的 Cargo 常规依赖树列出版本、许可表达式和上游地址，附带 crate 内的许可、版权与 NOTICE 文件，包括静态链接的 libopus 的 COPYING 和 ring 的 BoringSSL 声明。对未在 crate 内单独提供许可文件的依赖，另附 dasp 上游的 MIT 声明（`97c3bb9`）、objc2 上游许可说明（`8852b42`），以及 realfft 声明的 MIT 条款与作者信息。新增依赖缺失声明时构建会报错。
+`Contents/Resources/LICENSE` 是 Crossglide 的 GPL-2.0-only 许可。同目录的 `COPYRIGHT-library.html` 来自构建时 `rustc --print sysroot` 对应的工具链，包含静态链接的 Rust 标准库及其内含组件的许可与版权声明。`THIRD-PARTY.txt` 按当前目标的 Cargo 常规依赖树列出版本、许可表达式和上游地址，附带 crate 内的许可、版权与 NOTICE 文件，包括静态链接的 libopus 的 COPYING 和 ring 的 BoringSSL 声明。对未在 crate 内单独提供许可文件的依赖，另附 dasp 上游的 MIT 声明（`97c3bb9`）、objc2 上游许可说明（`8852b42`），以及 realfft 声明的 MIT 条款与作者信息。新增依赖缺失声明时构建会报错。
 
 当前锁定版本的 `ring` 声明 `Apache-2.0 AND ISC`，`cpal`、`tao` 和 `gethostname` 声明 `Apache-2.0`，`dpi` 声明 `Apache-2.0 AND MIT`。项目设计已记录 GPL-2.0-only 的兼容性阻碍。当前产物供安装验证，公开发行前由维护者解决许可兼容性、复核随包声明并安排对应源码的提供方式。
