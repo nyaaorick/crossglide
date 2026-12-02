@@ -144,6 +144,7 @@ class Transaction:
             self.directory.mkdir(mode=0o700)
             self.record["commit"] = build.build(version, self.other)
             self.record["new_hash"] = build.validate(self.other, version, require_adhoc=True)
+            self.record["new_inode"] = self.other.stat().st_ino
             self.save("prepared")
         except Exception:
             self.clear()
@@ -193,6 +194,8 @@ class Transaction:
                 raise ValueError("Committed installation has changed")
         elif self.current() == r["old"]:
             if self.app.stat().st_ino != r["old_inode"]:
+                if self.app.stat().st_ino != r["new_inode"]:
+                    raise ValueError("Another installation has replaced the candidate")
                 self.verify_old(self.other)
                 require_exit(self.app)
                 exchange(self.app, self.other)
