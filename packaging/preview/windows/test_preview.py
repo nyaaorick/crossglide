@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trust"))
-from preview_source import Source
+from preview_source import Source, version_tuple
 from preview import Preview
 
 
@@ -48,6 +48,9 @@ class Desktop:
         if self.running:
             raise AssertionError("MSI ran before the installed tray exited")
         version = msi.read_text()
+        current = self.installed_version()
+        if current != "uninstalled" and version_tuple(version) < version_tuple(current):
+            raise AssertionError("WiX rejects a downgrade while the newer product is registered")
         self.events.append(("install", version))
         self.exe.write_text(version)
         if version == self.interrupt_install:
@@ -188,6 +191,16 @@ class PreviewTest(unittest.TestCase):
         with self.assertRaises(REJECTED):
             self.preview.prepare("0.1.10")
         self.assertEqual(self.native.events, [])
+
+    def test_apply_rechecks_registered_version_after_prepare(self):
+        self.baseline()
+        self.preview.prepare("0.1.10")
+        self.native.exe.write_text("0.1.11")
+        with self.assertRaises(REJECTED):
+            self.controller().apply_on_exit()
+        self.assertEqual(self.native.installed_version(), "0.1.11")
+        self.assertEqual(self.marker.read_text().strip(), "0.1.9")
+        self.assertNotIn(("install", "0.1.10"), self.native.events)
 
     def test_tampered_stage_cannot_replace_installed_tray(self):
         self.baseline()
