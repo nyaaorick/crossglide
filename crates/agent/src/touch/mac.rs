@@ -30,6 +30,7 @@ const NO_PERMISSION: &str = "the Mac needs Accessibility permission for the trac
 /// process, across connections (and agent restarts from the tray); each connection's
 /// session takes their events in turn.
 pub struct Local {
+    settings: TouchSettings,
     capture: mac::Capture,
     shared: Arc<Shared>,
     /// Where frames go while the PC has control.
@@ -98,6 +99,7 @@ impl Local {
             sides(&settings.edges)
         );
         Ok(Self {
+            settings,
             capture,
             shared,
             conn,
@@ -282,7 +284,7 @@ pub async fn serve_when_ready(
     local.edge_handled();
     run(
         &*local,
-        settings,
+        &local.settings,
         session,
         requests,
         &mut events,
