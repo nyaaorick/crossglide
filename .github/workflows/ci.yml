@@ -18,6 +18,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+      - name: 验证范围判定
+        run: python3 .github/test_ci_scope.py
       - name: Select checks
         id: select
         shell: bash

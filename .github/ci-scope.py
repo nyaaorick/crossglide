@@ -2,8 +2,8 @@
 
 import json
 import os
+import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 MAC = "macos-latest"
@@ -16,13 +16,26 @@ PLATFORM_FILES = {
 
 
 def select(paths):
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"]
+    ))
     packages = {
-        manifest.parent.name: tomllib.loads(manifest.read_text(encoding="utf-8"))["package"]["name"]
-        for manifest in Path("crates").glob("*/Cargo.toml")
+        Path(package["manifest_path"]).parent: package["name"]
+        for package in metadata["packages"]
     }
+    dependents = {name: set() for name in packages.values()}
+    for package in metadata["packages"]:
+        for dependency in package["dependencies"]:
+            if "path" in dependency:
+                name = packages.get(Path(dependency["path"]))
+                if name:
+                    dependents[name].add(package["name"])
+
     selected = {MAC: set(), WINDOWS: set()}
     audit = False
     for path in paths:
+        if Path(path).suffix.lower() in {".md", ".markdown", ".rst"}:
+            continue
         if path in {"Cargo.lock", "Cargo.toml", "deny.toml"} or path.endswith("/Cargo.toml"):
             audit = True
 
@@ -30,14 +43,21 @@ def select(paths):
             for names in selected.values():
                 names.update(packages.values())
         elif path.startswith("drivers/touchpad/"):
-            selected[WINDOWS].add(packages["ui"])
+            selected[WINDOWS].add(packages[Path.cwd() / "crates/ui"])
         elif path.startswith("crates/"):
-            # A removed crate can affect the remaining workspace.
-            crate = path.split("/", 2)[1]
-            names = [packages[crate]] if crate in packages else packages.values()
+            # 已删除的 crate 可能影响其余 workspace 成员。
+            crate = packages.get(Path.cwd() / "crates" / path.split("/", 2)[1])
+            names = [crate] if crate else packages.values()
             platforms = (PLATFORM_FILES[path],) if path in PLATFORM_FILES else selected
             for platform in platforms:
                 selected[platform].update(names)
+
+    for names in selected.values():
+        pending = list(names)
+        while pending:
+            callers = dependents[pending.pop()] - names
+            names.update(callers)
+            pending.extend(callers)
 
     return [
         {
