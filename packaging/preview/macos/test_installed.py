@@ -2,14 +2,17 @@
 
 from contextlib import ExitStack
 import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -45,6 +48,15 @@ def publisher(directory, installed, baseline):
         lock.write_text(re.sub(r'(name = "crossglide-[^"]+"\nversion = ")[\d.]+',
                                lambda match: match[1] + version, lock.read_text()))
         paths = ["Cargo.toml", "Cargo.lock"]
+        if index == 0:
+            path = "packaging/macos/package.py"
+            package = repo / path
+            pause = ('import os, signal\nfrom pathlib import Path\n'
+                     'if marker := os.environ.get("PREVIEW_TEST_BUILD_MARKER"):\n'
+                     '    Path(marker).touch()\n'
+                     '    signal.pause()\n')
+            package.write_text(pause + package.read_text())
+            paths.append(path)
         if index == 1:
             # Hold the actual singleton lock beyond the old two-second startup check.
             path = "crates/ui/src/main.rs"
@@ -79,6 +91,48 @@ def observed(mac, peer, before, version, files):
     info = plistlib.loads((mac.app / "Contents/Info.plist").read_bytes())
     assert info["CFBundleVersion"] == version
     print(f"Connected on {version}, PID {mac.pid()}, stable executable {mac.exe}", flush=True)
+
+
+def interrupted_check(command, env, helper, mac, baseline, upgrade, commit):
+    journal = helper / "mac-transaction.json"
+    marker = helper / "build-started"
+    pid = mac.pid()
+    process = subprocess.Popen(command, start_new_session=True,
+                               env=dict(env, PREVIEW_TEST_BUILD_MARKER=str(marker)))
+    try:
+        deadline = time.monotonic() + 180
+        while not marker.exists():
+            if process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError(f"Build did not reach the interruption point (exit {process.poll()})")
+            time.sleep(0.1)
+        before = journal.read_bytes()
+        record = json.loads(before)
+        assert record["phase"] == "preparing" and record["new"] == upgrade
+        partial = mac.app.parent / (".crossglide-preview-" + record["id"])
+        assert partial.is_dir()
+        busy = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+        assert busy.returncode == 1 and "Another preview operation is running" in busy.stderr
+        assert journal.read_bytes() == before and partial.is_dir()
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=10)
+    assert process.returncode == -signal.SIGKILL
+    assert journal.read_bytes() == before
+    assert pid and mac.pid() == pid and mac.app.stat().st_ino == record["old_inode"]
+    assert (helper / "installed-version").read_text().strip() == baseline
+    run("codesign", "--verify", "--strict", mac.app)
+
+    retry = subprocess.run(command, env=env)
+    assert retry.returncode == 10, retry.returncode
+    prepared = journal.read_bytes()
+    stage = json.loads(prepared)
+    assert stage["phase"] == "prepared" and stage["new"] == upgrade and stage["commit"] == commit
+    assert stage["id"] != record["id"] and not partial.exists()
+    assert subprocess.run(command, env=env, timeout=10).returncode == 10
+    assert journal.read_bytes() == prepared and mac.pid() == pid
+    print(f"Installed {baseline}, candidate {upgrade}: interrupted preparing, prepared, reused",
+          flush=True)
 
 
 def exercise(directory, archive, baseline):
@@ -134,7 +188,15 @@ def exercise(directory, archive, baseline):
                  (mac.config / "agent.toml", mac.config / "cert.pem", mac.config / "key.pem", mac.plist)}
         observed(mac, peer, before, baseline, files)
         original = mac.pid()
-        preview("prepare", upgrade)
+        # Advertise just the approved upgrade during automatic discovery.
+        feed = directory / "check-feed.git"
+        tag = f"refs/tags/personal/v{upgrade}"
+        run("git", "init", "--quiet", "--bare", feed)
+        run("git", "-C", feed, "fetch", "--quiet", "--no-tags", repo, f"{tag}:{tag}")
+        commit = output("git", "-C", feed, "rev-parse", tag + "^{commit}")
+        check = [sys.executable, "-IB", "-c", launch, str(installed), feed.as_uri(),
+                 "--app", str(mac.app), "check"]
+        interrupted_check(check, env, installed, mac, baseline, upgrade, commit)
         preview("apply-on-exit", failure="Quit Crossglide")
         assert mac.pid() == original and state.read_text().strip() == baseline
         mac.stop()

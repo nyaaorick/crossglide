@@ -14,8 +14,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "trust")]
 import preview
 
 
-@unittest.skipUnless(platform.system() == "Darwin", "requires macOS directory exchange")
-class TransactionTests(unittest.TestCase):
+class TransactionFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -31,7 +30,6 @@ class TransactionTests(unittest.TestCase):
         self.enterContext(patch.object(preview.build, "build", self.build))
         self.enterContext(patch.object(preview.build, "validate", self.validate))
         self.tx = preview.Transaction(self.app)
-        self.tx.prepare("1.0.1")
 
     @staticmethod
     def build(version, dest):
@@ -45,6 +43,75 @@ class TransactionTests(unittest.TestCase):
         if contents != version:
             raise ValueError("Unexpected payload")
         return contents
+
+
+class InterruptedPreparationTests(TransactionFixture):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(preview.platform, "system", return_value="Darwin"))
+        with (patch.object(preview.build, "build", side_effect=KeyboardInterrupt),
+              self.assertRaises(KeyboardInterrupt)):
+            self.tx.prepare("1.0.1")
+        self.discover = self.enterContext(patch.object(preview.preview_source, "newest_version",
+                                                      return_value="1.0.2"))
+
+    def check(self):
+        return preview.main(["--app", str(self.app), "check"])
+
+    def test_retry_discovers_current_candidate_and_reuses_it(self):
+        self.assertEqual(self.check(), 10)
+        self.assertFalse(self.tx.directory.exists())
+        staged = preview.Transaction(self.app)
+        staged.validate_stage()
+        self.assertEqual(staged.record["new"], "1.0.2")
+        self.assertEqual(self.check(), 10)
+        self.assertEqual(preview.Transaction(self.app).record, staged.record)
+        self.discover.assert_called_once_with("1.0.0")
+
+    def test_candidate_no_longer_advertised(self):
+        self.discover.return_value = None
+        self.assertEqual(self.check(), 0)
+        self.assertFalse(self.tx.journal.exists())
+        self.assertFalse(self.tx.directory.exists())
+        self.assertEqual(self.tx.current(), "1.0.0")
+        self.discover.assert_called_once_with("1.0.0")
+
+    def assert_preserved(self, message):
+        with self.assertRaisesRegex(ValueError, message):
+            self.check()
+        self.assertEqual(preview.Transaction(self.app).record, self.tx.record)
+        self.assertTrue(self.tx.directory.is_dir())
+        self.discover.assert_not_called()
+
+    def test_live_preparation_owns_the_lock(self):
+        with (self.version.parent / "mac-update.lock").open("a") as lock:
+            preview.fcntl.flock(lock, preview.fcntl.LOCK_EX)
+            self.assert_preserved("Another preview operation is running")
+
+    def test_replacement_requires_recovery(self):
+        self.tx.save("applying")
+        self.assert_preserved("Run recover")
+
+    def test_version_record_changed(self):
+        self.version.write_text("1.0.1")
+        self.assert_preserved("Installed version record changed")
+
+    def test_baseline_replaced(self):
+        self.app.rename(self.app.with_suffix(".moved"))
+        self.build("1.0.0", self.app)
+        self.assert_preserved("The previous installation has changed")
+
+    def test_baseline_signature_changed(self):
+        self.tx.record["old_hash"] = "different signature"
+        self.tx.save("preparing")
+        self.assert_preserved("The previous installation has changed")
+
+
+@unittest.skipUnless(platform.system() == "Darwin", "requires macOS directory exchange")
+class TransactionTests(TransactionFixture):
+    def setUp(self):
+        super().setUp()
+        self.tx.prepare("1.0.1")
 
     def recover(self):
         preview.Transaction(self.app).recover()
@@ -98,6 +165,9 @@ class TransactionTests(unittest.TestCase):
     def test_crash_after_exchange(self):
         self.tx.save("applying")
         preview.exchange(self.app, self.tx.other)
+        with self.assertRaisesRegex(ValueError, "Run recover"):
+            preview.main(["--app", str(self.app), "check"])
+        self.assertEqual(preview.Transaction(self.app).record, self.tx.record)
         self.recover()
         self.assert_installed("1.0.0")
         self.start.assert_called_once_with(self.app)
