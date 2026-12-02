@@ -9,7 +9,7 @@
 use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -145,8 +145,16 @@ impl Drop for Capture {
     }
 }
 
+/// 在框架线程上将触点交给 `sink`，采集持续到进程结束。
+pub fn start_capture(sink: impl FnMut(Vec<Contact>, u32) + Send + 'static) -> Result<(), String> {
+    static PROCESS_CAPTURE: OnceLock<Capture> = OnceLock::new();
+    PROCESS_CAPTURE
+        .set(open_capture(sink)?)
+        .map_err(|_| "the trackpad capture is already running".into())
+}
+
 /// 在框架线程上将触点交给 `sink`，直到句柄被释放。同一时间只能启动一次采集。
-pub fn start_capture(
+pub fn open_capture(
     sink: impl FnMut(Vec<Contact>, u32) + Send + 'static,
 ) -> Result<Capture, String> {
     let mut state = CAPTURE.lock().map_err(|_| "the trackpad capture crashed")?;
@@ -653,7 +661,7 @@ mod tests {
     #[ignore = "需要带触控板的 Mac"]
     fn capture_can_restart_after_drop() {
         for _ in 0..2 {
-            let capture = start_capture(|_, _| {}).expect("启动触控板采集");
+            let capture = open_capture(|_, _| {}).expect("启动触控板采集");
             assert!(capture.is_running());
         }
     }
