@@ -1,6 +1,8 @@
 # Background updates for an installed personal preview
 
-Install the current reviewed helper files, pin the owner's public key and set up the installed version record before enabling updates. Use the helper directory shown below. Follow the platform guide for the initial installation, toolchain and signing setup. [macOS bootstrap](personal-preview-macos.md) · [Windows bootstrap](personal-preview-windows.md)
+The owner's Mac and Windows PC already run 0.1.1 with background updates enabled. Keep both installations and their external helpers in place for the first automatic upgrade. See the [installed baseline and native build records](releases/personal-preview-baseline.md).
+
+For a new installation, install the current reviewed helper files, pin the owner's public key and set up the installed version record before enabling updates. Use the helper directory shown below. Follow the platform guide for the initial installation, toolchain and signing setup. [macOS bootstrap](personal-preview-macos.md) · [Windows bootstrap](personal-preview-windows.md)
 
 ## Enable on macOS
 
