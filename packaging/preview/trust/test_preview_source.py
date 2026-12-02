@@ -156,6 +156,20 @@ class PreviewTest(unittest.TestCase):
         self.assertEqual(self.prepared, [("0.1.9", self.target, first),
                                          ("0.1.10", self.target, second)])
 
+    def test_discover_numeric_personal_tags_then_verify(self):
+        self.release("1.0.9")
+        latest = self.release("1.0.10")
+        for tag in ("public/v2.0.0", "personal/v2.01.0", "personal/v2.0.0-beta"):
+            self.git("tag", tag)
+        self.state.write_text("1.0.9")
+        version = preview.newest_version("1.0.9")
+        self.assertEqual(version, "1.0.10")
+        self.prepare(version)
+        self.assertEqual(self.prepared, [(version, self.target, latest)])
+        self.assertIsNone(preview.newest_version("1.0.10"))
+        self.release("1.0.11", flag="-a")
+        self.rejected(preview.newest_version("1.0.10"))
+
     def test_unapproved_refs(self):
         self.release("1.0.0")
         self.git("config", "user.signingkey", str(self.root / "other"))

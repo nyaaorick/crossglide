@@ -54,6 +54,25 @@ def git(directory, *args):
          "-c", "fetch.fsckObjects=true", *args], cwd=directory, env=env)
 
 
+def newest_version(installed):
+    """Find the highest numeric personal tag. Only verified_source authorizes a build."""
+    current = version_tuple(installed)
+    with tempfile.TemporaryDirectory(prefix="crossglide-discover-") as tmp:
+        refs = git(tmp, "ls-remote", "--refs", REMOTE, "refs/tags/personal/v*")
+    versions = []
+    for line in refs.splitlines():
+        match = re.fullmatch(rb"[0-9a-f]{40}\trefs/tags/personal/v([0-9.]+)", line)
+        if match:
+            version = match[1].decode("ascii")
+            try:
+                parts = version_tuple(version)
+            except ValueError:
+                continue
+            if parts > current:
+                versions.append((parts, version))
+    return max(versions)[1] if versions else None
+
+
 def approved_commit(db, tag, version, target, signers):
     raw = git(db, "cat-file", "tag", tag)
     signed, marker, armor = raw.partition(b"-----BEGIN SSH SIGNATURE-----\n")

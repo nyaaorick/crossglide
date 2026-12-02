@@ -1,6 +1,7 @@
 """Prepare, apply, or recover a personal preview at its installed macOS path."""
 
 import argparse
+from contextlib import redirect_stdout
 import ctypes
 import fcntl
 import json
@@ -169,7 +170,7 @@ class Transaction:
                 or build.validate(app, self.record["old"]) != self.record["old_hash"]):
             raise ValueError("The previous installation has changed")
 
-    def apply(self):
+    def validate_stage(self):
         r = self.record
         if r.get("phase") != "prepared":
             raise ValueError("No prepared preview. Recover an interrupted transaction first.")
@@ -179,7 +180,30 @@ class Transaction:
         self.verify_old(self.app)
         if build.validate(self.other, r["new"], require_adhoc=True) != r["new_hash"]:
             raise ValueError("The staged bundle has changed")
+
+    def apply_from_tray(self, pid):
+        self.validate_stage()
+        if holders(executable(self.app)) != {pid} or holders(tray_lock()) != {pid}:
+            raise ValueError("Another installed session is active or the requesting tray exited")
+        print("ready", flush=True)
+        if sys.stdin.readline() != "apply\n":
+            return
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                # The tray has closed its pipe. Write subsequent status to the update log.
+                with redirect_stdout(sys.stderr):
+                    self.apply()
+                return
+            time.sleep(0.1)
+        raise RuntimeError("Timed out waiting for the requesting tray to exit")
+
+    def apply(self):
+        self.validate_stage()
         require_exit(self.app)
+        r = self.record
         self.save("applying")
         try:
             exchange(self.app, self.other)
@@ -228,6 +252,8 @@ def main(argv=None):
     parser.add_argument("--app", required=True, type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("prepare").add_argument("version")
+    commands.add_parser("check")
+    commands.add_parser("apply-from-tray").add_argument("tray_pid", type=int)
     commands.add_parser("apply-on-exit")
     commands.add_parser("recover")
     args = parser.parse_args(argv)
@@ -241,6 +267,18 @@ def main(argv=None):
         tx = Transaction(args.app)
         if args.command == "prepare":
             tx.prepare(args.version)
+        elif args.command == "check":
+            if tx.record:
+                if tx.record["phase"] != "prepared":
+                    raise ValueError("Run recover to finish the interrupted preview transaction")
+            else:
+                version = preview_source.newest_version(tx.current())
+                if version is None:
+                    return 0
+                tx.prepare(version)
+            return 10
+        elif args.command == "apply-from-tray":
+            tx.apply_from_tray(args.tray_pid)
         elif args.command == "apply-on-exit":
             tx.apply()
         else:
@@ -249,6 +287,6 @@ def main(argv=None):
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Preview update failed: {error}")

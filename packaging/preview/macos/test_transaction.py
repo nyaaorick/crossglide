@@ -1,5 +1,6 @@
 """Interrupt the real macOS exchange and reopen its journal at each boundary."""
 
+import io
 import os
 from pathlib import Path
 import platform
@@ -59,6 +60,34 @@ class TransactionTests(unittest.TestCase):
         self.recover()
         self.assert_installed("1.0.0")
         self.start.assert_not_called()
+
+    def test_tray_check_prepares_once_and_apply_requires_permission(self):
+        self.recover()
+        args = ["--app", str(self.app)]
+        with patch.object(preview.preview_source, "newest_version",
+                          side_effect=[None, "1.0.2"]) as discover:
+            self.assertEqual(preview.main([*args, "check"]), 0)
+            self.assertEqual(preview.main([*args, "check"]), 10)
+            self.assertEqual(preview.main([*args, "check"]), 10)
+            self.assertEqual(discover.call_count, 2)
+        tray = os.getpid()
+        apply = [*args, "apply-from-tray", str(tray)]
+        with (patch.object(preview, "holders", return_value={tray}),
+              patch("sys.stdin", io.StringIO()), patch("sys.stdout", io.StringIO()) as reply):
+            preview.main(apply)
+            self.assertEqual(reply.getvalue(), "ready\n")
+            self.assert_installed("1.0.0")
+        with (patch.object(preview, "holders", return_value={tray, tray + 1}),
+              self.assertRaisesRegex(ValueError, "Another installed session")):
+            preview.main(apply)
+        with (patch.object(preview, "holders", side_effect=[{tray}, {tray}, set(), set()]),
+              patch.object(os, "kill", side_effect=ProcessLookupError),
+              patch("sys.stdin", io.StringIO("apply\n")),
+              patch("sys.stdout", io.StringIO()) as reply):
+            preview.main(apply)
+            self.assertEqual(reply.getvalue(), "ready\n")
+        self.assert_installed("1.0.2")
+        self.start.assert_called_once_with(self.app, candidate=True)
 
     def test_crash_before_exchange(self):
         self.tx.save("applying")

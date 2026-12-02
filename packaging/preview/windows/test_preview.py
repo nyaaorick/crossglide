@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -178,6 +179,23 @@ class PreviewTest(unittest.TestCase):
         self.assertEqual(self.native.events, [("wait", "0.1.9"), ("install", "0.1.10"),
                                               ("start", "0.1.10")])
         self.assertEqual(self.native.login, f'"{self.native.exe}"')
+        self.assertEqual(self.builds, ["0.1.9", "0.1.10"])
+
+    def test_tray_check_resumes_staging_and_waits_for_permission(self):
+        self.baseline()
+        with patch("preview.newest_version", return_value="0.1.10") as discover:
+            self.assertEqual(self.preview.check(), 10)
+            self.assertEqual(self.controller().check(), 10)
+            discover.assert_called_once_with("0.1.9")
+        for permission in ("", "apply\n"):
+            with (patch("sys.stdin", io.StringIO(permission)),
+                  patch("sys.stdout", io.StringIO()) as reply):
+                self.controller().change("staged", from_tray=True)
+                self.assertEqual(reply.getvalue(), "ready\n")
+                if not permission:
+                    self.assert_installed("0.1.9")
+                    self.assertEqual(self.native.events, [])
+        self.assert_installed("0.1.10")
         self.assertEqual(self.builds, ["0.1.9", "0.1.10"])
 
     def test_rejected_verification_never_builds_or_replaces_stage(self):
