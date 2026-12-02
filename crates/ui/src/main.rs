@@ -501,7 +501,7 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
         agent.check();
         if let Some(path) = &ready_file {
             if agent.settings.is_err() || agent.exited.is_some() {
-                *control_flow = ControlFlow::Exit;
+                *control_flow = ControlFlow::ExitWithCode(1);
                 return;
             }
             if agent.status().started {
@@ -509,7 +509,7 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
                 {
                     if let Err(e) = File::create_new(path) {
                         error!("cannot report preview startup: {e}");
-                        *control_flow = ControlFlow::Exit;
+                        *control_flow = ControlFlow::ExitWithCode(1);
                         return;
                     }
                     ready_file = None;

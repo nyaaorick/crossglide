@@ -223,13 +223,12 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
         if let Some(path) = std::env::var_os("CROSSGLIDE_PREVIEW_READY") {
             if state.agent.settings.is_err() || state.agent.exited.is_some() {
                 tracing::error!("the preview agent failed to start");
-                cx.quit();
-                return;
+                std::process::exit(1);
             }
             if let Err(error) = std::fs::File::create_new(path) {
                 tracing::error!("could not acknowledge preview startup: {error}");
-                cx.quit();
-                return;
+                state.agent.stop();
+                std::process::exit(1);
             }
         }
         cx.set_global(state);

@@ -51,8 +51,9 @@ def exercise(binary, home):
         exe = preview.executable(app)
         config = support / "crossglide/agent.toml"
         ready = home / "trial-ready"
-        subprocess.run([exe], env=dict(os.environ, CROSSGLIDE_PREVIEW_READY=str(ready)),
-                       check=True, timeout=15)
+        trial = subprocess.run([exe], env=dict(os.environ, CROSSGLIDE_PREVIEW_READY=str(ready)),
+                               timeout=15)
+        assert trial.returncode == 1
         assert not ready.exists()
         assert "the preview agent failed to start" in (config.parent / "agent.log").read_text()
         config.write_text(f'role="listen"\nport={free_port()}\npeer_fingerprint="'
