@@ -5,7 +5,7 @@ use crossglide_touch::edge::strip_rect;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSFloatingWindowLevel, NSScreen, NSVisualEffectBlendingMode,
+    NSBackingStoreType, NSColor, NSScreen, NSStatusWindowLevel, NSVisualEffectBlendingMode,
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
     NSWindowCollectionBehavior, NSWindowStyleMask,
 };
@@ -64,7 +64,9 @@ fn make(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
     window.setBackgroundColor(Some(&NSColor::clearColor()));
     window.setHasShadow(false);
     window.setIgnoresMouseEvents(true);
-    window.setLevel(NSFloatingWindowLevel);
+    window.setCanHide(false);
+    // At floating-window level AppKit constrains the frame below the menu bar.
+    window.setLevel(NSStatusWindowLevel);
     window.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::FullScreenAuxiliary
@@ -98,6 +100,7 @@ mod tests {
         for (edge, x, y, w, h) in [
             (Edge::Top, -1280., 1192., 1280., 28.),
             (Edge::Bottom, -1280., 196., 1280., 28.),
+            (Edge::Left, -1280., 196., 28., 1024.),
             (Edge::Right, -28., 196., 28., 1024.),
         ] {
             assert_eq!(

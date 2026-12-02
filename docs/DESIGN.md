@@ -164,7 +164,7 @@ Mac 进程只安装一次 Quartz 事件监听器。每个连接独占自己的�
 
 With a peer that advertises only `touch`, the first takeover uses the original `TouchEnter` and version 1 datagrams. Once that takeover ends, the upgraded endpoint requires a new QUIC connection for another takeover and reports that reconnecting or upgrading both endpoints will restore touch. A new connection isolates legacy datagrams from the previous one. Pairing, audio and other negotiated features continue on the existing connection.
 
-**Edge hint.** While the PC has control, the Mac shows a frosted-glass strip over the edge the pointer left through, on the display it left from; it goes away the moment control returns, by any route (push, hotkey or dropped connection). Entering by the hotkey has no exit edge: the first entry in `edges` stands in for it, and with no `edges` there's no strip. The strip needs the tray app, since only its event loop can own a window; the plain `crossglide-agent` command goes without.
+**Edge hint.** The Mac tray shows the strip after the peer acknowledges the handoff and capture activates. An edge push carries its originating display and edge. For a hotkey or a call to `request_owner(OwnerTarget::Windows)`, the agent records the pointer display when the request starts and uses the first configured edge, defaulting to the top. This fallback only positions the strip. The agent publishes the hide event when control returns, the session stops or disconnects, or capture becomes unavailable. A rejected request leaves the strip hidden.
 
 ### Installing the driver from the tray
 

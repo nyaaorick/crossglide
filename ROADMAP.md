@@ -226,7 +226,7 @@ A minimal tray app, brought forward from M6 so the Mac and PC setup can be used 
 
 The menu shows the connection and the audio state (device, and latency on the Mac), and has: Audio on/off (reconnects; not remembered after a restart), Open log, Open config folder, Start at login (a `Run` registry value on Windows, pointing at the exe that set it; a LaunchAgent on macOS, pointing at a copy of the newest build in the config directory, since macOS stalls a login item that lives in Desktop or Documents. `just tray` and `scripts/tray.command` sign the Mac build with the Apple Development certificate, so its Accessibility permission survives rebuilds), and Quit, which tells the other machine it's stopping. The log goes to the terminal and to `agent.log`. Only one copy runs per user.
 
-Coming with the touchpad work (see [Touchpad](#touchpad-m10-brought-forward)): a Mac-only frosted-glass hint over the edge the pointer left through, and an *Install touchpad driver* item (greyed out with "(Windows only)" on the Mac). Start at login already exists; it isn't duplicated, but touch has to work when the app starts that way.
+The Mac tray shows a frosted strip on the handoff display while Windows has input control. The tray also has an *Install touchpad driver* item (greyed out with "(Windows only)" on the Mac). Touch must work when the app starts at login. See the [touchpad milestone](#touchpad-m10-brought-forward) for coverage.
 
 Mac 已有[可签名的安装测试包](packaging/macos/README.md)，Windows 已有[可签名并支持原地升级的测试 MSI](packaging/windows/README.md)。两个平台均通过 `agent.toml` 设置和配对。公开发行产物和依赖许可复核待后续汇总。
 
@@ -271,7 +271,7 @@ The Mac's trackpad controls the PC as a native Windows Precision Touchpad, over 
 **Edge hint** (all Rust; the driver stays C). Returning stays as it is: the PC's side opposite any configured edge brings control back. Start at login already exists and needs no work.
 
 - [x] **Hint window.** The Mac tray handles edge hints on the same GPUI main-thread loop as the connection panel. A borderless, click-through AppKit window uses an `NSVisualEffectView` for the frosted strip. `edge::strip_rect` places the 28-point strip on the handoff edge, and the tray converts its Quartz coordinates to an AppKit frame.
-- [x] **Agent to window.** `TapEvent::Edge` carries the display the pointer left from. The agent gets an optional callback in its settings, called on `Local::activate` (show, with the edge and display) and `Local::deactivate` (hide), which every route back goes through. The tray forwards it to its event loop; the plain `crossglide-agent` command has none.
+- [x] **Confirmed handoff.** The agent sends the tray the originating display and edge after the peer acknowledges takeover. For a hotkey or an agent ownership request it records the pointer display and uses the first configured edge, or the top when the list is empty. Returning to the Mac clears the strip through the same ownership callback.
 
 **Installing the driver from the tray (Windows only)** (design in the [design doc](docs/DESIGN.md#installing-the-driver-from-the-tray)). The signed package is committed in the repo, so a `git pull` is all a PC needs:
 
@@ -281,7 +281,8 @@ The Mac's trackpad controls the PC as a native Windows Precision Touchpad, over 
 - [x] The menu item: one item on both OSes, greyed out and labelled "(Windows only)" elsewhere (the `autostart::supported()` pattern). Point the agent's "touchpad isn't installed" message at it.
 - [x] Checked on the PC (2026-09-30), running the elevated helper over SSH, which is elevated: installing over the installed driver exits 0 (`pnputil` exits 259, "up to date", which counts as success); after `pnputil /remove-device` it creates the device and the driver binds (`Status OK`).
 - [ ] Still to check from the tray itself: the confirmation box, the real UAC prompt (and refusing it), and the menu text afterwards.
-- [ ] Try the edge hint on the Mac: each edge, the hotkey, and a dropped connection; also over a full-screen app and on a second display.
+- [x] **Fullscreen handoff check (2026-12-02).** On an M4 MacBook Air running macOS 27.2.1 with one built-in display (1470 × 956 points), a local QUIC peer exercised the production ownership callback. A temporary host probe forwarded each hint to the tray’s AppKit window over a separate fullscreen app. WindowServer showed the same click-through, non-key window on all four edges after acknowledgement. The hotkey used the first configured edge and fell back to the top with an empty edge list. Rejection left the window hidden. Return, stop, disconnect and capture loss cleared it, and a new handoff after reconnect showed it again.
+- [ ] Check a physical trackpad handoff to a Windows PC with a second Mac display attached. The host run used simulated tap and capture events and recorded the key releases and lifted touch reports at the Windows injection boundary. Multi-display coverage used geometry tests, including a display left of and above the primary.
 
 **Done when:** a day of real use on the PC, with the Mac's trackpad and keyboard only, needs no other KVM software and no fallback mouse, and a PC without the driver gets it from the tray menu alone.
 
