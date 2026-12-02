@@ -1,5 +1,6 @@
 //! Starting the tray app at login: a `Run` registry value on Windows, a LaunchAgent on macOS.
-//! Windows starts this same executable, wherever it was built. macOS starts a copy of it in the
+//! Windows 优先启动 MSI 登记的程序，缺少安装版时使用当前程序。
+//! macOS starts a copy of it in the
 //! config directory (see `platform::installed`).
 
 use std::path::PathBuf;
@@ -12,6 +13,38 @@ pub fn supported() -> bool {
 
 fn exe() -> Result<PathBuf> {
     std::env::current_exe().context("can't find this program's path")
+}
+
+#[cfg(any(windows, test))]
+fn login_command(
+    installed: Option<PathBuf>,
+    current: impl FnOnce() -> Result<PathBuf>,
+) -> Result<String> {
+    let path = match installed.filter(|path| path.is_file()) {
+        Some(path) => path,
+        None => current()?,
+    };
+    Ok(format!("\"{}\"", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_uses_existing_installation_or_current_program() {
+        let installed = std::env::current_exe().unwrap();
+        assert_eq!(
+            login_command(Some(installed.clone()), || panic!("不应回退")).unwrap(),
+            format!("\"{}\"", installed.display())
+        );
+        for marker in [None, Some(installed.join("missing.exe"))] {
+            assert_eq!(
+                login_command(marker, || Ok(PathBuf::from("source build/crossglide.exe"))).unwrap(),
+                "\"source build/crossglide.exe\""
+            );
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -29,7 +62,6 @@ mod platform {
             .and_then(|key| key.get_value::<String, _>("Executable"))
             .ok()
             .map(std::path::PathBuf::from)
-            .filter(|path| path.is_file())
     }
 
     pub fn launch_label() -> &'static str {
@@ -57,11 +89,7 @@ mod platform {
             .create_subkey_with_flags(KEY, KEY_SET_VALUE)
             .context("can't open the Run key")?;
         if on {
-            let exe = match installed() {
-                Some(path) => path,
-                None => super::exe()?,
-            };
-            let command = format!("\"{}\"", exe.display());
+            let command = super::login_command(installed(), super::exe)?;
             key.set_value(VALUE, &command)
                 .context("can't write the Run value")
         } else {

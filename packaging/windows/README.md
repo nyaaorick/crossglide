@@ -29,4 +29,4 @@ python packaging/windows/package.py
 
 脚本从 Cargo 读取版本，按锁文件构建 `x86_64-pc-windows-msvc`。现有驱动包支持 AMD64。MSI 使用固定的 UpgradeCode，每次发布递增三段数字版本。脚本先签名托盘程序，再封装、签名并验证 MSI。产物位于 `target/package-windows/`，包含 `Crossglide-<版本>-windows-x86_64.msi`、同名 MSI 的 `.sha256` 和记录版本、架构、Rust 目标、UpgradeCode、文件名与摘要的 JSON。
 
-[Windows Actions 作业](../../.github/workflows/package-windows.yml)支持手动运行及通过 `workflow_call` 调用。作业在一次性运行器上生成短期证书并在本机信任它，无需正式凭据或时间戳。作业使用 `packaging/windows/verify.ps1` 验证安装、启动、驱动入口、跨版本覆盖和卸载，成功后上传测试产物。公开发行前的依赖许可复核、随包声明和 Release 资产由 P14 汇总。
+[Windows Actions 作业](../../.github/workflows/package-windows.yml)支持手动运行及通过 `workflow_call` 调用。作业在一次性运行器上生成短期证书并在本机信任它，无需正式凭据或时间戳。作业使用 `packaging/windows/verify.ps1` 从开始菜单启动安装版，使用独立身份的本地对端验证配对连接。作业在托盘菜单中打开再关闭 **Start at login**，分别检查登录命令和注册表值的移除，再验证提权驱动入口、跨版本覆盖和卸载。成功后可从作业摘要下载 MSI 和校验文件。公开发行前的依赖许可复核、随包声明和 Release 资产由 P14 汇总。

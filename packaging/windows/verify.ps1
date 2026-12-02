@@ -45,15 +45,68 @@ $shell = New-Object -ComObject WScript.Shell
 if (!(Test-Path $link) -or $shell.CreateShortcut($link).TargetPath -ne $exe) {
     throw '开始菜单快捷方式目标不正确'
 }
-Start-Process $link
-try {
+function Wait-For($condition, $message) {
     $deadline = (Get-Date).AddSeconds(30)
-    do {
-        Start-Sleep -Milliseconds 500
-        $tray = Get-Process crossglide -ErrorAction SilentlyContinue | Where-Object Path -eq $exe
-    } until (($tray -and (Test-Path $config)) -or (Get-Date) -gt $deadline)
-    if (!$tray -or !(Test-Path $config)) { throw '安装版未启动或未生成用户配置' }
-    $configHash = (Get-FileHash $config).Hash
+    while (!(& $condition)) {
+        if ((Get-Date) -ge $deadline) { throw $message }
+        Start-Sleep -Milliseconds 250
+    }
+}
+function Start-Tray {
+    Start-Process $link
+    Wait-For { Get-Process crossglide -ErrorAction SilentlyContinue | Where-Object Path -eq $exe } '开始菜单未启动安装版'
+    Get-Process crossglide | Where-Object Path -eq $exe
+}
+$tray = Start-Tray
+try {
+    Wait-For { Test-Path $config } '安装版未生成用户配置'
+} finally {
+    $tray.Kill()
+    $tray.WaitForExit()
+}
+
+# 两个独立身份互相固定指纹；托盘继续从安装版的默认配置目录读取设置。
+$agent = Resolve-Path 'target/x86_64-pc-windows-msvc/release/crossglide-agent.exe'
+$peerDir = Join-Path $env:TEMP 'crossglide-peer'
+$peerPin = & $agent --config-dir $peerDir fingerprint
+if ($LASTEXITCODE) { throw '无法生成对端身份' }
+$trayPin = & $agent fingerprint
+if ($LASTEXITCODE) { throw '无法读取安装版身份' }
+$socket = [Net.Sockets.UdpClient]::new(0)
+$port = $socket.Client.LocalEndPoint.Port
+$socket.Dispose()
+@"
+role = "listen"
+port = $port
+peer_fingerprint = "$trayPin"
+[touch]
+enabled = false
+"@ | Set-Content "$peerDir\agent.toml" -Encoding utf8NoBOM
+@"
+role = "connect"
+port = $port
+server = "127.0.0.1"
+peer_fingerprint = "$peerPin"
+[touch]
+enabled = false
+"@ | Set-Content $config -Encoding utf8NoBOM
+$configHash = (Get-FileHash $config).Hash
+$peer = Start-Process $agent -ArgumentList "--config-dir `"$peerDir`" run" -PassThru
+try {
+    $tray = Start-Tray
+    $log = Join-Path (Split-Path $config) 'agent.log'
+    Wait-For {
+        if ($peer.HasExited -or $tray.HasExited) { throw '配对进程提前退出' }
+        Select-String -Path $log -Pattern "connected to .* at .*:${port}; max datagram" -Quiet
+    } '安装版未与配对端完成握手'
+    foreach ($enabled in @($true, $false)) {
+        python packaging/windows/toggle-login.py $tray.Id
+        if ($LASTEXITCODE) { throw '操作安装版托盘菜单失败' }
+        Wait-For {
+            if ($enabled) { (LoginCommand) -ceq "`"$exe`"" }
+            else { $null -eq (LoginCommand) }
+        } "切换 Start at login 后注册表值不符：$enabled"
+    }
 
     $helper = Start-Process $exe -Verb RunAs -ArgumentList '--install-driver' -PassThru
     if (!$helper.WaitForExit(120000) -or $helper.ExitCode -ne 0) { throw '驱动安装入口失败' }
@@ -64,6 +117,10 @@ try {
         }
     }
 } finally {
+    if (!$peer.HasExited) {
+        $peer.Kill()
+        $peer.WaitForExit()
+    }
     if ($tray -and !$tray.HasExited) {
         $tray.Kill()
         $tray.WaitForExit()
