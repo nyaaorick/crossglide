@@ -54,8 +54,10 @@ jobs:
 
 正式签名需要 Apple Developer Program 的 **Developer ID Application** 证书和私钥。先将其导入构建机解锁的钥匙串，允许 `codesign` 访问，再设置 `CROSSGLIDE_SIGN_IDENTITY` 为证书名或指纹。脚本启用 Hardened Runtime 并为证书签名请求时间戳。使用 Xcode 的 `xcrun notarytool store-credentials` 创建钥匙串配置（Apple ID、团队 ID、应用专用密码，或 App Store Connect API 密钥）。将配置名传给 `CROSSGLIDE_NOTARY_PROFILE`，脚本提交 ZIP、等待结果、装订并验证票据，再生成最终 ZIP 和校验信息。凭据由发布环境注入。可在干净 Mac 上用 `spctl --assess --type execute --verbose Crossglide.app` 核对正式包。
 
-## 随包许可与公开发布条件
+## Bundle notices and binary distribution
 
-`Contents/Resources/LICENSE` contains the 0BSD license for Crossglide's own code.同目录的 `COPYRIGHT-library.html` 来自构建时 `rustc --print sysroot` 对应的工具链，包含静态链接的 Rust 标准库及其内含组件的许可与版权声明。`THIRD-PARTY.txt` 按当前目标的 Cargo 常规依赖树列出版本、许可表达式和上游地址，附带 crate 内的许可、版权与 NOTICE 文件，包括静态链接的 libopus 的 COPYING 和 ring 的 BoringSSL 声明。对未在 crate 内单独提供许可文件的依赖，另附 dasp 上游的 MIT 声明（`97c3bb9`）、objc2 上游许可说明（`8852b42`），以及 realfft 声明的 MIT 条款与作者信息。新增依赖缺失声明时构建会报错。
+Under `Contents/Resources`, `LICENSE` contains the 0BSD license for Crossglide-owned code. `COPYRIGHT-library.html` comes from the build toolchain’s sysroot and covers the linked Rust standard library and its components. `THIRD-PARTY.txt` lists each external crate in the Mac target’s normal dependency tree with its version, license and upstream URL. It includes license, copyright and NOTICE files from the crate archives, including libopus’s COPYING and ring’s BoringSSL notices.
 
-The locked version of `ring` declares `Apache-2.0 AND ISC`. The locked versions of `cpal`, `tao`, and `gethostname` declare `Apache-2.0`, and `dpi` declares `Apache-2.0 AND MIT`. Before public distribution, verify the bundled notices and provide the corresponding source where the dependencies require it.
+For archives that omit license files, the packager includes reviewed upstream notices for dasp, objc2, dtor, lyon, pathfinder, profiling, stacksafe, svg_fmt, taffy and zune-inflate. It also includes MIT terms and manifest author credits for realfft and the releases listed in `MIT_FROM_MANIFEST`. When updating a dependency, check its archive and the version-specific entries in the [packaging script](package.py). The build stops if a linked archive lacks notices and has no reviewed fallback.
+
+The Mac binary links GPUI 0.2.2, cpal and gethostname under Apache-2.0. The locked version of ring declares `Apache-2.0 AND ISC`. Developers can build and test the app locally from source. Before distributing the binary, verify the packaged licenses and notices against the linked dependencies and provide corresponding source where their licenses require it. [Design and dependencies](../../docs/DESIGN.md#licence-and-dependencies)

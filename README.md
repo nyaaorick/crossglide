@@ -65,6 +65,8 @@ You need two machines on the same network: a **MacBook** and a **Windows 11 PC**
 | `just tray`, or double-click `scripts/tray.command` | drag `scripts\tray.ps1` into PowerShell |
 | Allow **Accessibility** when asked (System Settings → Privacy & Security): for Terminal, and for **crossglide** if you use *Start at login*. Touch starts by itself once it's allowed | In the tray menu choose **Install touchpad driver** (once) |
 
+On the Mac, choose **Open connection panel** from the menu bar to see the current connection and audio status. Choose it again to bring the same window forward. Closing the panel keeps the tray and agent running. **Quit Crossglide** stops both.
+
 Both tray icons turn green when they're connected, and PC audio starts playing on the Mac. Push the pointer through the left or right edge of the Mac's screen, or press `ctrl+option+cmd+space`, and the MacBook's trackpad and keyboard drive the PC.
 
 Settings live in `agent.toml` in `~/Library/Application Support/crossglide` on the Mac and `%APPDATA%\crossglide` on the PC (`[touch] edges`, `hotkey`, and whether the Command key acts as Windows or Ctrl). Logs are in `agent.log` beside it.
