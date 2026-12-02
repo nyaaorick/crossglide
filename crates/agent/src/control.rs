@@ -52,19 +52,37 @@ impl Control {
     }
 
     pub async fn request(&self, body: Request) -> Result<Reply> {
-        self.begin_request(body).await?.await
-            .map_err(|_| anyhow!("the control stream closed before the answer"))
-    }
-
-    /// Queue a request in stream order while allowing the caller to handle local events
-    /// (including a release) before its answer arrives.
-    pub(crate) async fn begin_request(&self, body: Request) -> Result<oneshot::Receiver<Reply>> {
         let (reply, answer) = oneshot::channel();
         self.requests
             .send(Outgoing { body, reply })
             .await
             .map_err(|_| anyhow!("the control stream is closed"))?;
-        Ok(answer)
+        answer
+            .await
+            .map_err(|_| anyhow!("the control stream closed before the answer"))
+    }
+
+    /// 预留一个队列位置，允许会话在同步析构期间发送释放请求。
+    #[cfg(target_os = "macos")]
+    pub(crate) fn reserve(&self) -> Result<Reserved> {
+        Ok(Reserved(
+            self.requests
+                .clone()
+                .try_reserve_owned()
+                .map_err(|_| anyhow!("control stream unavailable or busy"))?,
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct Reserved(mpsc::OwnedPermit<Outgoing>);
+
+#[cfg(target_os = "macos")]
+impl Reserved {
+    pub(crate) fn send(self, body: Request) -> oneshot::Receiver<Reply> {
+        let (reply, answer) = oneshot::channel();
+        self.0.send(Outgoing { body, reply });
+        answer
     }
 }
 

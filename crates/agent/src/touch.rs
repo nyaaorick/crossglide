@@ -24,7 +24,7 @@ pub struct Hint {
     pub display: Rect,
 }
 
-/// Confirmed input ownership and the Mac display where the handoff started.
+/// Mac 会话已确认的输入归属，包含触发接管时的 Mac 屏幕。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InputOwner {
     Mac,
@@ -40,12 +40,12 @@ pub enum OwnerTarget {
 static OWNER: LazyLock<watch::Sender<InputOwner>> =
     LazyLock::new(|| watch::Sender::new(InputOwner::Mac));
 
-/// Includes the current value even before the first connection or with no configured edges.
+/// 订阅 Mac 会话的输入归属。未连接或未配置边缘时也可读取当前值。
 pub fn subscribe_owner() -> watch::Receiver<InputOwner> {
     OWNER.subscribe()
 }
 
-/// Ask the current Mac session to switch. Success means the requested owner is confirmed.
+/// 请求当前 Mac 会话切换到指定归属，等待会话确认结果。
 pub async fn request_owner(target: OwnerTarget) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     return mac::request_owner(target).await;

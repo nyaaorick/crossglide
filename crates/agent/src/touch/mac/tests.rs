@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::time::Duration;
 
 use crossglide_touch::edge::{Edge, Rect};
@@ -18,7 +18,7 @@ use crate::identity::Identity;
 use crate::proto::{Request, Response};
 use crate::tls;
 use crate::touch::{
-    InputOwner, OwnerTarget, Session, TouchSettings, request_owner, subscribe_owner,
+    Hint, InputOwner, OwnerTarget, Session, TouchSettings, on_hint, request_owner, subscribe_owner,
 };
 
 const DISPLAY: Rect = Rect {
@@ -30,12 +30,15 @@ const DISPLAY: Rect = Rect {
 
 struct TestCapture {
     available: AtomicBool,
+    interruptions: AtomicU64,
     active: AtomicBool,
 }
 
 impl Capture for TestCapture {
-    fn ready(&self) -> bool {
-        self.available.load(SeqCst)
+    fn generation(&self) -> Option<u64> {
+        self.available
+            .load(SeqCst)
+            .then(|| self.interruptions.load(SeqCst))
     }
     fn location(&self) -> Option<Rect> {
         Some(DISPLAY)
@@ -88,6 +91,7 @@ impl Peer {
 
         let capture = Arc::new(TestCapture {
             available: AtomicBool::new(true),
+            interruptions: AtomicU64::new(0),
             active: AtomicBool::new(false),
         });
         let (tap, mut events) = mpsc::unbounded_channel();
@@ -168,6 +172,10 @@ async fn wait_owner(owner: &mut watch::Receiver<InputOwner>, expected: InputOwne
 #[tokio::test]
 async fn ownership_follows_only_the_current_confirmed_session() {
     timeout(Duration::from_secs(30), async {
+        let (hint_tx, hint) = watch::channel(None);
+        on_hint(move |value| {
+            hint_tx.send_replace(value);
+        });
         let mut owner = subscribe_owner();
         assert_eq!(*owner.borrow_and_update(), InputOwner::Mac);
         assert!(request_owner(OwnerTarget::Windows).await.is_err());
@@ -195,12 +203,23 @@ async fn ownership_follows_only_the_current_confirmed_session() {
         late.send(Response::Ok).unwrap();
         assert!(!owner.has_changed().unwrap());
 
+        // 确认返回前 Quartz 曾禁用又恢复事件监听，本次接管仍须作废。
+        let interrupted = tokio::spawn(request_owner(OwnerTarget::Windows));
+        let reply = first.enter().await;
+        first.capture.interruptions.fetch_add(1, SeqCst);
+        reply.send(Response::Ok).unwrap();
+        assert!(interrupted.await.unwrap().is_err());
+        first.leave().await;
+        assert!(!owner.has_changed().unwrap());
+
         let request = tokio::spawn(request_owner(OwnerTarget::Windows));
         let reply = first.enter().await;
+        let duplicate = tokio::spawn(request_owner(OwnerTarget::Windows));
         assert!(!owner.has_changed().unwrap());
         assert!(!first.capture.active.load(SeqCst));
         reply.send(Response::Ok).unwrap();
         request.await.unwrap().unwrap();
+        duplicate.await.unwrap().unwrap();
         let windows = InputOwner::Windows {
             display: DISPLAY,
             edge: None,
@@ -212,6 +231,14 @@ async fn ownership_follows_only_the_current_confirmed_session() {
         first.leave().await;
         wait_owner(&mut owner, InputOwner::Mac).await;
         assert!(!first.capture.active.load(SeqCst));
+
+        first.tap.send(TapEvent::Hotkey).unwrap();
+        first.enter().await.send(Response::Ok).unwrap();
+        wait_owner(&mut owner, windows).await;
+        assert_eq!(*hint.borrow(), None);
+        first.tap.send(TapEvent::CaptureLost).unwrap();
+        first.leave().await;
+        wait_owner(&mut owner, InputOwner::Mac).await;
 
         first.takeover().await;
         first.capture.available.store(false, SeqCst);
@@ -246,6 +273,13 @@ async fn ownership_follows_only_the_current_confirmed_session() {
             edge: Some(Edge::Left),
         };
         wait_owner(&mut owner, at_edge).await;
+        assert_eq!(
+            *hint.borrow(),
+            Some(Hint {
+                display: edge_display,
+                edge: Edge::Left
+            })
+        );
         stale.send(Response::Ok).unwrap();
         assert!(old_request.await.unwrap().is_err());
         first.leave().await;
@@ -275,7 +309,7 @@ async fn ownership_follows_only_the_current_confirmed_session() {
         second.expect(edge_enter).await.send(Response::Ok).unwrap();
         wait_owner(&mut owner, at_edge).await;
         second.task.abort();
-        assert!((second.task.await.unwrap_err()mut second.task).await.unwrap_err().is_cancelled());
+        assert!((&mut second.task).await.unwrap_err().is_cancelled());
         second
             .expect(Request::TouchLeave)
             .await
@@ -283,6 +317,7 @@ async fn ownership_follows_only_the_current_confirmed_session() {
             .unwrap();
         wait_owner(&mut owner, InputOwner::Mac).await;
         assert!(!second.capture.active.load(SeqCst));
+        assert_eq!(*hint.borrow(), None);
 
         let mut third = Peer::connect(vec![]).await;
         third.takeover().await;
@@ -290,10 +325,16 @@ async fn ownership_follows_only_the_current_confirmed_session() {
         third.leave().await;
         request_owner(OwnerTarget::Mac).await.unwrap();
         third.takeover().await;
-        third.conn.close(0u32.into(), b"disconnect");
+        let mut fourth = Peer::connect(vec![]).await;
+        third.leave().await;
         third.task.await.unwrap();
         wait_owner(&mut owner, InputOwner::Mac).await;
         assert!(!third.capture.active.load(SeqCst));
+        fourth.takeover().await;
+        fourth.conn.close(0u32.into(), b"disconnect");
+        fourth.task.await.unwrap();
+        wait_owner(&mut owner, InputOwner::Mac).await;
+        assert!(!fourth.capture.active.load(SeqCst));
     })
     .await
     .expect("回环触控会话测试超时");

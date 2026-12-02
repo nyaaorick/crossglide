@@ -154,6 +154,8 @@ flowchart LR
 
 **Switching control.** The Mac's `[touch] edges` (any of left, right, top, bottom) lead to the PC: pushing the pointer through one moves control there, and pushing it through the PC's opposite side brings it back. The PC notices that push from the contacts, because the pointer itself is stuck on the edge. A hotkey (`ctrl+option+cmd+space` by default) switches either way and always works, even if the PC doesn't answer. If the connection drops, control goes back to the Mac at once.
 
+**输入归属。** Mac 菜单、面板和提示可以通过 `touch::subscribe_owner()` 读取当前会话的决定。边缘、快捷键和 `request_owner(OwnerTarget::Windows)` 共用接管流程。会话记录触发屏幕及可选边缘，在对端确认且本地捕获仍有效时发布 `InputOwner::Windows`。即使没有配置边缘，订阅者也可读取触发屏幕。切回、捕获中断或会话结束时，Mac 恢复输入并撤去提示。会话在请求接管前为 `TouchLeave` 预留队列位置，以便超时或取消时释放对端。Windows 更新器可通过 `touch::injection_active()` 读取注入线程的状态。
+
 **Edge hint.** While the PC has control, the Mac shows a frosted-glass strip over the edge the pointer left through, on the display it left from; it goes away the moment control returns, by any route (push, hotkey or dropped connection). Entering by the hotkey has no exit edge: the first entry in `edges` stands in for it, and with no `edges` there's no strip. The strip needs the tray app, since only its event loop can own a window; the plain `crossglide-agent` command goes without.
 
 ### Installing the driver from the tray

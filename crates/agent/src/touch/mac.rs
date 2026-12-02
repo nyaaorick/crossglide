@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use super::{HINT, Hint, InputOwner, OWNER, OwnerTarget, Session, TouchSettings};
-use crate::control::{Handled, Reply};
+use crate::control::{Handled, Reply, Reserved};
 use crate::proto::{Request, Response};
 
 /// How long the PC gets to take control before the Mac keeps it.
@@ -63,7 +63,7 @@ impl Local {
         let conn: Arc<Mutex<Option<Connection>>> = Arc::default();
         let (events, receiver) = mpsc::unbounded_channel();
         let seq = AtomicU16::new(0);
-        let capture = mac::start_capture({
+        let capture = mac::open_capture({
             let shared = shared.clone();
             let conn = conn.clone();
             move |contacts, time| {
@@ -104,11 +104,10 @@ impl Local {
             events: tokio::sync::Mutex::new(receiver),
         })
     }
-
 }
 
 trait Capture: Send + Sync {
-    fn ready(&self) -> bool;
+    fn generation(&self) -> Option<u64>;
     fn location(&self) -> Option<Rect>;
     fn activate(&self, conn: &Connection);
     fn deactivate(&self);
@@ -117,14 +116,18 @@ trait Capture: Send + Sync {
 }
 
 impl Capture for Local {
-    fn ready(&self) -> bool {
-        mac::accessibility_trusted(false) && self.shared.tap_enabled() && self.capture.is_running()
+    fn generation(&self) -> Option<u64> {
+        let generation = self.shared.interruptions();
+        (mac::accessibility_trusted(false)
+            && self.shared.tap_enabled()
+            && self.capture.is_running())
+        .then_some(generation)
     }
 
     fn location(&self) -> Option<Rect> {
         let displays = mac::displays();
         let (x, y) = mac::pointer();
-        edge::display_at(&displays, x, y).or_else(|| displays.first().copied())
+        edge::display_at(&displays, x, y)
     }
 
     fn activate(&self, conn: &Connection) {
@@ -154,7 +157,10 @@ fn publish(owner: InputOwner) {
     OWNER.send_replace(owner);
     if let Some(observer) = HINT.get() {
         observer(match owner {
-            InputOwner::Windows { display, edge: Some(edge) } => Some(Hint { edge, display }),
+            InputOwner::Windows {
+                display,
+                edge: Some(edge),
+            } => Some(Hint { edge, display }),
             _ => None,
         });
     }
@@ -179,7 +185,7 @@ struct Route {
 }
 
 static CURRENT: Mutex<Option<Arc<Route>>> = Mutex::new(None);
-// A replacement waits for the previous session to unfreeze the pointer and clear its hint.
+// 新会话等待旧会话恢复光标并撤去提示后才能接管。
 static CAPTURE_IN_USE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Registration {
@@ -190,21 +196,30 @@ struct Registration {
 impl Registration {
     fn new(conn: &Connection) -> Self {
         let (commands, rx) = mpsc::channel(16);
-        let route = Arc::new(Route { commands, replaced: CancellationToken::new() });
+        let route = Arc::new(Route {
+            commands,
+            replaced: CancellationToken::new(),
+        });
         let mut current = CURRENT.lock().unwrap();
         if conn.close_reason().is_some() {
             route.replaced.cancel();
         } else if let Some(old) = current.replace(route.clone()) {
             old.replaced.cancel();
         }
-        Self { route, commands: rx }
+        Self {
+            route,
+            commands: rx,
+        }
     }
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
         let mut current = CURRENT.lock().unwrap();
-        if current.as_ref().is_some_and(|r| Arc::ptr_eq(r, &self.route)) {
+        if current
+            .as_ref()
+            .is_some_and(|r| Arc::ptr_eq(r, &self.route))
+        {
             current.take();
         }
     }
@@ -217,8 +232,14 @@ pub(super) async fn request_owner(target: OwnerTarget) -> anyhow::Result<()> {
         return Ok(());
     };
     let (reply, answer) = oneshot::channel();
-    route.commands.send((target, reply)).await.map_err(|_| anyhow::anyhow!("touch session ended"))?;
-    answer.await.map_err(|_| anyhow::anyhow!("touch session ended"))?
+    route
+        .commands
+        .send((target, reply))
+        .await
+        .map_err(|_| anyhow::anyhow!("touch session ended"))?;
+    answer
+        .await
+        .map_err(|_| anyhow::anyhow!("touch session ended"))?
 }
 
 pub async fn serve_when_ready(
@@ -259,22 +280,45 @@ pub async fn serve_when_ready(
     }
     while events.try_recv().is_ok() {}
     local.edge_handled();
-    run(&*local, settings, session, requests, &mut events, registration).await;
+    run(
+        &*local,
+        settings,
+        session,
+        requests,
+        &mut events,
+        registration,
+    )
+    .await;
 }
 
 struct Pending {
     answer: oneshot::Receiver<Reply>,
     deadline: tokio::time::Instant,
     owner: InputOwner,
+    generation: u64,
     callers: Vec<Answer>,
+}
+
+impl Pending {
+    async fn response(&mut self) -> anyhow::Result<Response> {
+        let reply = tokio::time::timeout_at(self.deadline, &mut self.answer)
+            .await
+            .map_err(|_| anyhow::anyhow!("TouchEnter timed out"))?
+            .map_err(|_| anyhow::anyhow!("control stream closed"))?;
+        anyhow::ensure!(
+            tokio::time::Instant::now() < self.deadline,
+            "TouchEnter timed out"
+        );
+        Ok(reply.body)
+    }
 }
 
 struct Handoff<'a, C: Capture> {
     capture: &'a C,
     session: &'a Session,
     active: bool,
-    // Also true between sending TouchEnter and receiving an unambiguous refusal.
-    owes_leave: bool,
+    // 在 TouchEnter 前预留释放消息的位置，队列满时取消任务也可以通知对端。
+    leave: Option<Reserved>,
     pending: Option<Pending>,
 }
 
@@ -287,55 +331,129 @@ impl<C: Capture> Handoff<'_, C> {
         }
     }
 
-    async fn release(&mut self) {
+    fn release(&mut self) {
         self.release_local();
-        self.pending.take();
-        if self.owes_leave {
-            let _ = self.session.control.send(Request::TouchLeave).await;
-            self.owes_leave = false;
+        if let Some(pending) = self.pending.take() {
+            self.capture.edge_handled();
+            for caller in pending.callers {
+                let _ = caller.send(Err(anyhow::anyhow!("touch handoff cancelled")));
+            }
+        }
+        if let Some(leave) = self.leave.take() {
+            leave.send(Request::TouchLeave);
         }
     }
 
-    async fn enter(&mut self, settings: &TouchSettings, edge_push: Option<(Edge, f64, Rect)>, caller: Option<Answer>) {
+    fn enter(
+        &mut self,
+        settings: &TouchSettings,
+        edge_push: Option<(Edge, f64, Rect)>,
+        caller: Option<Answer>,
+    ) {
+        let Some(generation) = self.capture.generation() else {
+            self.release();
+            if let Some(reply) = caller {
+                let _ = reply.send(Err(anyhow::anyhow!("Mac input capture is unavailable")));
+            }
+            return;
+        };
         if self.active {
-            if let Some(reply) = caller { let _ = reply.send(Ok(())); }
+            if let Some(reply) = caller {
+                let _ = reply.send(Ok(()));
+            }
             return;
         }
         if let Some(pending) = &mut self.pending {
             pending.callers.extend(caller);
             return;
         }
-        let (entry, edge, display) = match edge_push {
-            Some((edge, along, display)) => (Some((edge.opposite(), along)), Some(edge), Some(display)),
-            None => (None, settings.edges.first().copied(), self.capture.location()),
-        };
-        let start = async {
-            anyhow::ensure!(self.capture.ready(), "Mac input capture is unavailable");
-            let display = display.ok_or_else(|| anyhow::anyhow!("no Mac display at the pointer"))?;
-            let returns = settings.edges.iter().map(|e| e.opposite()).collect();
-            self.owes_leave = true;
-            let answer = self.session.control.begin_request(Request::TouchEnter { entry, returns }).await?;
-            Ok((answer, InputOwner::Windows { display, edge }))
-        }.await;
-        match start {
-            Ok((answer, owner)) => {
-                self.pending = Some(Pending { answer, deadline: tokio::time::Instant::now() + ENTER_TIMEOUT, owner, callers: caller.into_iter().collect() });
+        match self.start(settings, edge_push, generation) {
+            Ok(mut pending) => {
+                pending.callers.extend(caller);
+                self.pending = Some(pending);
             }
             Err(e) => {
                 warn!("touch: {e}");
-                if let Some(reply) = caller { let _ = reply.send(Err(e)); }
+                if let Some(reply) = caller {
+                    let _ = reply.send(Err(e));
+                }
             }
+        }
+    }
+
+    fn start(
+        &mut self,
+        settings: &TouchSettings,
+        edge_push: Option<(Edge, f64, Rect)>,
+        generation: u64,
+    ) -> anyhow::Result<Pending> {
+        let (entry, edge, display) = match edge_push {
+            Some((edge, along, display)) => (Some((edge.opposite(), along)), Some(edge), display),
+            None => (
+                None,
+                settings.edges.first().copied(),
+                self.capture
+                    .location()
+                    .ok_or_else(|| anyhow::anyhow!("no Mac display at the pointer"))?,
+            ),
+        };
+        let returns = settings.edges.iter().map(|e| e.opposite()).collect();
+        let leave = self.session.control.reserve()?;
+        let answer = self
+            .session
+            .control
+            .reserve()?
+            .send(Request::TouchEnter { entry, returns });
+        self.leave = Some(leave);
+        Ok(Pending {
+            answer,
+            owner: InputOwner::Windows { display, edge },
+            deadline: tokio::time::Instant::now() + ENTER_TIMEOUT,
+            generation,
+            callers: Vec::new(),
+        })
+    }
+
+    fn confirm(&mut self, result: anyhow::Result<Response>, route: &Arc<Route>) {
+        let pending = self.pending.take().expect("waiting for TouchEnter");
+        let result = result.and_then(|response| {
+            match response {
+                Response::Ok => {
+                    // 在同一把锁内检查会话并接管，防止旧确认覆盖刚注册的新会话。
+                    let current = CURRENT.lock().unwrap();
+                    anyhow::ensure!(
+                        current.as_ref().is_some_and(|r| Arc::ptr_eq(r, route))
+                            && self.session.conn.close_reason().is_none()
+                            && self.capture.generation() == Some(pending.generation),
+                        "touch capture or session ended"
+                    );
+                    self.capture.activate(&self.session.conn);
+                    self.active = true;
+                    publish(pending.owner);
+                    info!("touch: {} has control", self.session.peer);
+                    Ok(())
+                }
+                Response::Error { message } => {
+                    self.leave.take();
+                    Err(anyhow::anyhow!(message))
+                }
+                _ => anyhow::bail!("unexpected reply to TouchEnter"),
+            }
+        });
+        if let Err(e) = &result {
+            warn!("touch: {e}");
+            self.release();
+        }
+        self.capture.edge_handled();
+        for caller in pending.callers {
+            let _ = caller.send(result.as_ref().copied().map_err(|e| anyhow::anyhow!("{e}")));
         }
     }
 }
 
 impl<C: Capture> Drop for Handoff<'_, C> {
     fn drop(&mut self) {
-        self.release_local();
-        if self.owes_leave && self.session.conn.close_reason().is_none() {
-            let control = self.session.control.clone();
-            tokio::spawn(async move { let _ = control.send(Request::TouchLeave).await; });
-        }
+        self.release();
         self.capture.edge_handled();
     }
 }
@@ -349,23 +467,28 @@ async fn run(
     mut registration: Registration,
 ) {
     let _exclusive = CAPTURE_IN_USE.lock().await;
-    let mut handoff = Handoff { capture, session: &session, active: false, owes_leave: false, pending: None };
+    let mut handoff = Handoff {
+        capture,
+        session: &session,
+        active: false,
+        leave: None,
+        pending: None,
+    };
     let mut health = tokio::time::interval(Duration::from_millis(250));
     loop {
         tokio::select! {
-            biased;
             _ = registration.route.replaced.cancelled() => break,
             _ = session.conn.closed() => break,
             _ = health.tick() => {
-                if handoff.owes_leave && !capture.ready() { handoff.release().await; }
+                if handoff.leave.is_some() && capture.generation().is_none() { handoff.release(); }
             }
             request = requests.recv() => {
                 let Some((request, reply)) = request else { break };
                 let response = match request {
                     Request::TouchReturn { edge, along } => {
                         let active = handoff.active;
-                        handoff.owes_leave = false; // The PC has already released its inputs.
-                        handoff.release().await;
+                        if active { handoff.leave.take(); } // 对端已释放本次接管的输入。
+                        handoff.release();
                         if active { capture.place_pointer(edge.opposite(), along); }
                         Response::Ok
                     }
@@ -376,16 +499,19 @@ async fn run(
             event = events.recv() => {
                 match event {
                     None => break,
-                    Some(TapEvent::CaptureLost) => handoff.release().await,
-                    Some(TapEvent::Hotkey) if handoff.owes_leave => handoff.release().await,
-                    Some(TapEvent::Hotkey) => handoff.enter(settings, None, None).await,
+                    Some(TapEvent::CaptureLost) => handoff.release(),
+                    Some(TapEvent::Hotkey) if handoff.leave.is_some() => handoff.release(),
+                    Some(TapEvent::Hotkey) => handoff.enter(settings, None, None),
                     Some(TapEvent::Edge {edge, along, display}) => {
-                        handoff.enter(settings, Some((edge, along, display)), None).await;
-                        capture.edge_handled();
+                        handoff.enter(settings, Some((edge, along, display)), None);
+                        if handoff.pending.is_none() { capture.edge_handled(); }
                     }
                     Some(TapEvent::Key {code, down}) => {
                         if handoff.active && let Some(code) = keymap::scancode(code, settings.command) {
-                            let _ = session.control.send(Request::Key {code, down}).await;
+                            match session.control.reserve() {
+                                Ok(slot) => { slot.send(Request::Key {code, down}); }
+                                Err(_) => handoff.release(),
+                            }
                         }
                     }
                 }
@@ -393,50 +519,21 @@ async fn run(
             command = registration.commands.recv() => {
                 let Some((target, reply)) = command else { break };
                 match target {
-                    OwnerTarget::Windows => handoff.enter(settings, None, Some(reply)).await,
+                    OwnerTarget::Windows => handoff.enter(settings, None, Some(reply)),
                     OwnerTarget::Mac => {
-                        handoff.release().await;
+                        handoff.release();
                         let _ = reply.send(Ok(()));
                     }
                 }
             }
             result = async {
-                let pending = handoff.pending.as_mut().unwrap();
-                tokio::time::timeout_at(pending.deadline, &mut pending.answer).await
+                handoff.pending.as_mut().expect("waiting for TouchEnter").response().await
             }, if handoff.pending.is_some() => {
-                let pending = handoff.pending.take().unwrap();
-                let error = match result {
-                    Ok(Ok(Reply { body: Response::Ok, .. })) => {
-                        // Registration and activation must be ordered even across runtime threads.
-                        let current = CURRENT.lock().unwrap();
-                        if current.as_ref().is_some_and(|r| Arc::ptr_eq(r, &registration.route))
-                            && session.conn.close_reason().is_none() && capture.ready() {
-                            capture.activate(&session.conn);
-                            handoff.active = true;
-                            publish(pending.owner);
-                            info!("touch: {} has control", session.peer);
-                            None
-                        } else { Some("touch capture or session ended".into()) }
-                    }
-                    Ok(Ok(Reply { body: Response::Error {message}, .. })) => {
-                        handoff.owes_leave = false;
-                        Some(message)
-                    }
-                    Ok(Ok(_)) => Some("unexpected reply to TouchEnter".into()),
-                    Ok(Err(_)) => Some("control stream closed".into()),
-                    Err(_) => Some("TouchEnter timed out".into()),
-                };
-                if let Some(error) = &error {
-                    warn!("touch: {error}");
-                    handoff.release().await;
-                }
-                for reply in pending.callers {
-                    let _ = reply.send(match &error {
-                        Some(message) => Err(anyhow::anyhow!(message.clone())),
-                        None => Ok(()),
-                    });
-                }
+                handoff.confirm(result, &registration.route);
             }
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

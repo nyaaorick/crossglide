@@ -8,7 +8,7 @@
 
 use std::ffi::{c_int, c_void};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -414,6 +414,7 @@ pub struct Shared {
     /// cleared by the agent.
     pub switching: AtomicBool,
     port: Mutex<Option<TapPort>>,
+    interruptions: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -423,6 +424,11 @@ struct TapPort(CfMachPort);
 unsafe impl Send for TapPort {}
 
 impl Shared {
+    /// 捕获即使已恢复，握手也能识别在确认到达前发生的中断。
+    pub fn interruptions(&self) -> u64 {
+        self.interruptions.load(Relaxed)
+    }
+
     /// Quartz 当前是否还允许这个事件监听器接收输入。
     pub fn tap_enabled(&self) -> bool {
         self.port
@@ -482,6 +488,7 @@ impl Tap {
         // SAFETY (every Quartz call below): `event` is this callback's live event.
         match kind {
             event::TAP_DISABLED_BY_TIMEOUT | event::TAP_DISABLED_BY_USER_INPUT => {
+                self.shared.interruptions.fetch_add(1, Relaxed);
                 self.hotkey_down = false;
                 (self.events)(TapEvent::CaptureLost);
                 unsafe { CGEventTapEnable(self.port, true) };
