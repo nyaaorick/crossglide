@@ -3,11 +3,48 @@
 use std::time::Duration;
 
 use crossglide_touch::edge::Edge;
+use crossglide_touch::frame::Frame;
+use crossglide_touch::report::{self, FEED_REPORT_LEN};
 use tokio::sync::oneshot;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 
 use crate::control::Control;
 use crate::proto::{Request, Response};
+
+pub(super) trait InputOutput {
+    fn report(&mut self, report: &[u8; FEED_REPORT_LEN]);
+    fn release_keys(&mut self);
+}
+
+/// 缓存最近送出的帧，供输入中断和边缘返回走同一条释放路径。
+pub(super) struct InjectedInput<O> {
+    pub output: O,
+    pub(super) last: Option<Frame>,
+}
+
+impl<O: InputOutput> InjectedInput<O> {
+    pub fn new(output: O) -> Self {
+        Self { output, last: None }
+    }
+
+    pub fn frame(&mut self, frame: Frame) -> &Frame {
+        self.output.report(&report::touchpad(&frame));
+        self.last.insert(frame)
+    }
+
+    pub fn lift(&mut self) {
+        if let Some(last) = self.last.take()
+            && (last.touching() || last.button)
+        {
+            self.output.report(&report::touchpad(&last.lifted()));
+        }
+    }
+
+    pub fn release(&mut self) {
+        self.lift();
+        self.output.release_keys();
+    }
+}
 
 pub(super) trait Injection {
     fn enter(&mut self, entry: Option<(Edge, f64)>, returns: Vec<Edge>) -> Response;
@@ -85,8 +122,13 @@ impl EdgeReturn {
             edge: self.edge,
             along: self.along,
         };
-        let reply = timeout(Duration::from_secs(2), control.request(request)).await??;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let reply = timeout_at(deadline, control.request(request))
+            .await
+            .map_err(|_| anyhow::anyhow!("TouchReturn 回执超时"))??;
         anyhow::ensure!(reply.body == Response::Ok, "TouchReturn: {:?}", reply.body);
+        // 回执和计时器可能同时就绪，timeout_at 此时可以先返回回执。
+        anyhow::ensure!(Instant::now() < deadline, "TouchReturn 回执超时");
         let _ = self.confirmed.send(());
         Ok(())
     }

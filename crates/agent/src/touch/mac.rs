@@ -544,8 +544,10 @@ mod tests {
     use std::time::Duration;
 
     use crossglide_touch::edge::{Edge, Rect};
+    use crossglide_touch::frame::{Contact, Frame};
     use crossglide_touch::keymap::{CommandKey, Hotkey};
     use crossglide_touch::mac::TapEvent;
+    use crossglide_touch::report::{self, FEED_REPORT_LEN};
     use quinn::{Connection, Endpoint};
     use tokio::sync::{mpsc, oneshot, watch};
     use tokio::task::JoinHandle;
@@ -558,7 +560,9 @@ mod tests {
     use crate::identity::Identity;
     use crate::proto::{Request, Response};
     use crate::tls;
-    use crate::touch::injection::{EdgeReturn, Injection, InjectionSession};
+    use crate::touch::injection::{
+        EdgeReturn, InjectedInput, Injection, InjectionSession, InputOutput,
+    };
     use crate::touch::{
         Hint, InputOwner, OwnerTarget, Session, TouchSettings, on_hint, request_owner,
         subscribe_owner,
@@ -603,6 +607,8 @@ mod tests {
         requests: mpsc::Receiver<Handled>,
         mac_requests: mpsc::Receiver<Handled>,
         mac_handler: mpsc::Sender<Handled>,
+        mac_control: Control,
+        mac_conn: Connection,
         tap: mpsc::UnboundedSender<TapEvent>,
         task: JoinHandle<()>,
         capture: Arc<TestCapture>,
@@ -644,8 +650,8 @@ mod tests {
             let (mac_handler, requests) = mpsc::channel(8);
             let (tap, mut events) = mpsc::unbounded_channel();
             let session = Session {
-                conn: mac_conn,
-                control,
+                conn: mac_conn.clone(),
+                control: control.clone(),
                 peer: "回环对端".into(),
             };
             let registration = Registration::new(&session.conn);
@@ -669,12 +675,17 @@ mod tests {
                 }
             });
             Self {
-                pc: InjectionSession::new(TestInjector::default()),
+                pc: InjectionSession::new(TestInjector {
+                    active: false,
+                    input: InjectedInput::new(RecordedOutput::default()),
+                }),
                 conn: pc_conn,
                 control: peer_control,
                 requests: peer_requests,
                 mac_requests,
                 mac_handler,
+                mac_control: control,
+                mac_conn,
                 tap,
                 task,
                 capture,
@@ -728,7 +739,21 @@ mod tests {
             assert!(!self.pc.device.active);
         }
 
-        async fn edge_return(&mut self) -> EdgeReturn {
+        async fn edge_return(&mut self, id: u8) -> EdgeReturn {
+            let frame = Frame {
+                button: true,
+                contacts: vec![Contact {
+                    id,
+                    tip: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            self.mac_conn.send_datagram(frame.encode().into()).unwrap();
+            let packet = self.conn.read_datagram().await.unwrap();
+            let input = &mut self.pc.device.input;
+            input.frame(Frame::decode(&packet).unwrap());
+            assert_eq!(input.output.reports.as_slice(), &[report::touchpad(&frame)]);
             self.tap
                 .send(TapEvent::Key {
                     code: 0,
@@ -743,10 +768,58 @@ mod tests {
                 .await,
                 Response::Ok
             );
-            assert!(self.pc.device.active && self.pc.device.key_down);
+            assert!(self.pc.device.active);
+            assert_eq!(self.pc.device.input.output.keys, [(0x1e, true)]);
             let back = self.pc.edge_return(Edge::Right, 0.5);
-            assert!(!self.pc.device.active && !self.pc.device.key_down);
+            assert!(!self.pc.device.active);
+            let output = &mut self.pc.device.input.output;
+            assert_eq!(
+                std::mem::take(&mut output.keys),
+                [(0x1e, true), (0x1e, false)]
+            );
+            let reports = std::mem::take(&mut output.reports);
+            assert_eq!(reports.len(), 2);
+            let mut released = frame;
+            released.button = false;
+            released.contacts[0].tip = false;
+            assert_eq!(reports[1], report::touchpad(&released));
             back
+        }
+
+        async fn late_return(&mut self, back: EdgeReturn) {
+            use std::task::{Context, Wake, Waker};
+
+            struct Wakeup(tokio::sync::Notify);
+            impl Wake for Wakeup {
+                fn wake(self: Arc<Self>) {
+                    self.0.notify_one();
+                }
+            }
+
+            let control = self.control.clone();
+            let mut sending = std::pin::pin!(back.send(&control));
+            let wakeup = Arc::new(Wakeup(tokio::sync::Notify::new()));
+            let waker = Waker::from(wakeup.clone());
+            let started = tokio::time::Instant::now();
+            assert!(
+                sending
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending()
+            );
+            let held = self.hold_return().await;
+            // 计时器先唤醒一次。保持发送任务暂停，直到控制流读到迟到回执。
+            wakeup.0.notified().await;
+            assert!(started.elapsed() >= Duration::from_secs(2));
+            held.send(Response::Ok).unwrap();
+            wakeup.0.notified().await;
+            // 同一控制流继续处理下一条消息，此时回执和计时器均已就绪。
+            self.mac_control.send(Request::TouchLeave).await.unwrap();
+            assert_eq!(self.handle(Request::TouchLeave).await, Response::Ok);
+            assert_eq!(
+                sending.await.unwrap_err().to_string(),
+                "TouchReturn 回执超时"
+            );
         }
 
         fn send_return(&self, back: EdgeReturn) -> JoinHandle<anyhow::Result<()>> {
@@ -778,9 +851,27 @@ mod tests {
     }
 
     #[derive(Default)]
+    struct RecordedOutput {
+        reports: Vec<[u8; FEED_REPORT_LEN]>,
+        keys: Vec<(u16, bool)>,
+        pressed: Option<u16>,
+    }
+
+    impl InputOutput for RecordedOutput {
+        fn report(&mut self, report: &[u8; FEED_REPORT_LEN]) {
+            self.reports.push(*report);
+        }
+
+        fn release_keys(&mut self) {
+            if let Some(code) = self.pressed.take() {
+                self.keys.push((code, false));
+            }
+        }
+    }
+
     struct TestInjector {
         active: bool,
-        key_down: bool,
+        input: InjectedInput<RecordedOutput>,
     }
 
     impl Injection for TestInjector {
@@ -790,12 +881,15 @@ mod tests {
         }
 
         fn leave(&mut self) {
+            self.input.release();
             self.active = false;
-            self.key_down = false;
         }
 
-        fn key(&mut self, _: u16, down: bool) {
-            self.key_down = self.active && down;
+        fn key(&mut self, code: u16, down: bool) {
+            if self.active {
+                self.input.output.keys.push((code, down));
+                self.input.output.pressed = down.then_some(code);
+            }
         }
     }
 
@@ -922,7 +1016,7 @@ mod tests {
             assert!(second.capture.active.load(SeqCst));
 
             // 第一轮已在注入线程决定返回，但网络任务尚未从队列取走它。
-            let queued = second.edge_return().await;
+            let queued = second.edge_return(1).await;
             request_owner(OwnerTarget::Mac).await.unwrap();
             assert_eq!(second.handle(Request::TouchLeave).await, Response::Ok);
             wait_owner(&mut owner, InputOwner::Mac).await;
@@ -956,7 +1050,7 @@ mod tests {
                 })
             );
 
-            let back = second.edge_return().await;
+            let back = second.edge_return(3).await;
             let sending = second.send_return(back);
             second.hold_return().await.send(Response::Ok).unwrap();
             sending.await.unwrap().unwrap();
@@ -993,7 +1087,13 @@ mod tests {
             assert!(!fourth.capture.active.load(SeqCst));
 
             // 回执出错或超时后，即使后来收到 Ok，同一连接也保持释放。
-            for late_ok in [false, true] {
+            for response in [
+                Some(Response::Error {
+                    message: "返回失败".into(),
+                }),
+                None,
+                Some(Response::Ok),
+            ] {
                 let mut peer = Peer::connect(vec![Edge::Left]).await;
                 let enter = tokio::spawn(request_owner(OwnerTarget::Windows));
                 assert_eq!(
@@ -1005,18 +1105,22 @@ mod tests {
                     Response::Ok
                 );
                 enter.await.unwrap().unwrap();
-                let back = peer.edge_return().await;
-                let sending = peer.send_return(back);
-                let held = peer.hold_return().await;
-                if late_ok {
-                    assert!(sending.await.unwrap().is_err());
-                    held.send(Response::Ok).unwrap();
+                let back = peer.edge_return(2).await;
+                if response == Some(Response::Ok) {
+                    peer.late_return(back).await;
                 } else {
-                    held.send(Response::Error {
-                        message: "返回失败".into(),
-                    })
-                    .unwrap();
-                    assert!(sending.await.unwrap().is_err());
+                    let sending = peer.send_return(back);
+                    let held = peer.hold_return().await;
+                    if let Some(error) = response {
+                        held.send(error).unwrap();
+                        assert!(sending.await.unwrap().is_err());
+                    } else {
+                        assert_eq!(
+                            sending.await.unwrap().unwrap_err().to_string(),
+                            "TouchReturn 回执超时"
+                        );
+                        held.send(Response::Ok).unwrap();
+                    }
                 }
                 peer.refuse_takeover(vec![Edge::Right]).await;
                 assert_eq!(*owner.borrow(), InputOwner::Mac);

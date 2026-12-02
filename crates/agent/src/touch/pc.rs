@@ -5,13 +5,13 @@ use std::time::{Duration, Instant};
 
 use crossglide_touch::edge::{Edge, Rect, ReturnDetector};
 use crossglide_touch::frame::{self, Frame};
-use crossglide_touch::report;
+use crossglide_touch::report::FEED_REPORT_LEN;
 use crossglide_touch::win::{self, Keyboard, Touchpad};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use super::Session;
-use super::injection::{EdgeReturn, Injection, InjectionSession};
+use super::injection::{EdgeReturn, InjectedInput, Injection, InjectionSession, InputOutput};
 use crate::audio::AbortOnDrop;
 use crate::control::Handled;
 use crate::proto::Response;
@@ -113,23 +113,25 @@ fn inject(
                 let response = session.request(request, peer);
                 let _ = reply.send(response);
             }
-            Err(std_mpsc::RecvTimeoutError::Timeout) => session.device.lift(),
+            Err(std_mpsc::RecvTimeoutError::Timeout) => session.device.input.lift(),
             Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
 }
 
-struct Injector {
+struct WindowsOutput {
     touchpad: Option<Touchpad>,
     keyboard: Keyboard,
+    write_failed: bool,
+}
+
+struct Injector {
+    input: InjectedInput<WindowsOutput>,
     active: bool,
     detector: ReturnDetector,
-    /// The last frame written, while it has fingers down or the button pressed.
-    last: Option<Frame>,
     last_seq: Option<u16>,
     displays: Vec<Rect>,
     displays_read: Option<Instant>,
-    write_failed: bool,
     key_failed: bool,
 }
 
@@ -142,15 +144,16 @@ impl Drop for Injector {
 impl Injector {
     fn new(touchpad: Option<Touchpad>) -> Self {
         Self {
-            touchpad,
-            keyboard: Keyboard::default(),
+            input: InjectedInput::new(WindowsOutput {
+                touchpad,
+                keyboard: Keyboard::default(),
+                write_failed: false,
+            }),
             active: false,
             detector: ReturnDetector::default(),
-            last: None,
             last_seq: None,
             displays: Vec::new(),
             displays_read: None,
-            write_failed: false,
             key_failed: false,
         }
     }
@@ -183,7 +186,7 @@ impl Injector {
             return None;
         }
         self.last_seq = Some(frame.seq);
-        self.write(&frame);
+        let frame = self.input.frame(frame);
         if self
             .displays_read
             .is_none_or(|read| read.elapsed() > DISPLAYS_FOR)
@@ -192,25 +195,21 @@ impl Injector {
             self.displays_read = Some(Instant::now());
         }
         let displays = &self.displays;
-        let back = self
-            .detector
-            .update(&frame, |edge| win::pointer_at_edge(displays, edge));
-        self.last = (frame.touching() || frame.button).then_some(frame);
-        back
+        self.detector
+            .update(frame, |edge| win::pointer_at_edge(displays, edge))
+    }
+}
+
+impl InputOutput for WindowsOutput {
+    fn release_keys(&mut self) {
+        self.keyboard.release_all();
     }
 
-    /// Lets go of the last frame's fingers and button, if any are still down.
-    fn lift(&mut self) {
-        if let Some(last) = self.last.take() {
-            self.write(&last.lifted());
-        }
-    }
-
-    fn write(&mut self, frame: &Frame) {
+    fn report(&mut self, report: &[u8; FEED_REPORT_LEN]) {
         let Some(touchpad) = &self.touchpad else {
             return;
         };
-        match touchpad.send(&report::touchpad(frame)) {
+        match touchpad.send(report) {
             Ok(()) => self.write_failed = false,
             Err(e) if !self.write_failed => {
                 warn!("touch: can't write to the virtual touchpad: {e}");
@@ -223,7 +222,7 @@ impl Injector {
 
 impl Injection for Injector {
     fn enter(&mut self, entry: Option<(Edge, f64)>, returns: Vec<Edge>) -> Response {
-        if self.touchpad.is_none() {
+        if self.input.output.touchpad.is_none() {
             return Response::Error {
                 message:
                     "the PC's virtual touchpad isn't installed (tray menu: Install touchpad driver)"
@@ -235,8 +234,7 @@ impl Injection for Injector {
 
     fn leave(&mut self) {
         if self.active {
-            self.lift();
-            self.keyboard.release_all();
+            self.input.release();
             self.active = false;
             INJECTING.store(false, Ordering::Release);
         }
@@ -246,7 +244,7 @@ impl Injection for Injector {
         if !self.active {
             return;
         }
-        match self.keyboard.key(code, down) {
+        match self.input.output.keyboard.key(code, down) {
             Ok(()) => self.key_failed = false,
             Err(e) if !self.key_failed => {
                 warn!(
@@ -276,7 +274,7 @@ mod tests {
             next.activate(None, vec![]),
             Response::Error { .. }
         ));
-        first.last = Some(Frame {
+        first.input.frame(Frame {
             button: true,
             contacts: vec![frame::Contact {
                 tip: true,
@@ -286,7 +284,7 @@ mod tests {
         });
         let mut first = InjectionSession::new(first);
         let _queued = first.edge_return(Edge::Right, 0.5);
-        assert!(first.device.last.is_none());
+        assert!(first.device.input.last.is_none());
         assert!(!injection_active());
         assert!(matches!(next.activate(None, vec![]), Response::Ok));
         drop(first);
