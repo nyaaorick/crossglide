@@ -7,14 +7,6 @@ on:
         type: boolean
         default: true
   workflow_call:
-  pull_request:
-    paths:
-      - '.github/workflows/package-windows.yml'
-      - '.gitattributes'
-      - 'packaging/windows/**'
-      - 'crates/ui/**'
-      - 'drivers/touchpad/package/**'
-      - 'Cargo.lock'
 
 permissions:
   contents: read
@@ -97,7 +89,7 @@ jobs:
       - name: 记录安装验证结果
         shell: pwsh
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           $run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
           "Verified commit $env:HEAD_SHA in [installer run $env:GITHUB_RUN_ID]($run)." >> $env:GITHUB_STEP_SUMMARY

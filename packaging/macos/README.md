@@ -14,11 +14,13 @@ plutil -extract ProgramArguments.0 raw -o - ~/Library/LaunchAgents/com.crossglid
 
 ## 维护者构建与公证
 
-在原生 Mac 上安装 Rust、CMake、Python 3 和 Xcode 命令行工具，运行 `python3 packaging/macos/package.py`。脚本按当前 Rust 主机目标构建锁定的 release 二进制，从 Cargo 元数据读取版本，从 Mach-O 读取架构。默认使用 ad-hoc 测试签名。用 `ditto` 归档并重新解压验证签名后，在 `target/package-macos/` 输出 ZIP、SHA-256 文件和 JSON。PR 改动此工作流、打包或验收脚本、随包许可、构建清单、锁文件、工具链或 Mac 托盘使用的源码时，作业会检出 PR 提交并执行打包和安装验收。CI 也可手动触发，或由同仓库作业通过 `uses: ./.github/workflows/package-macos.yml` 调用，下载名为 `Crossglide-macos-${{ runner.arch }}` 的 Actions 产物。
+在原生 Mac 上安装 Rust、CMake、Python 3 和 Xcode 命令行工具，运行 `python3 packaging/macos/package.py`。脚本按当前 Rust 主机目标构建锁定的 release 二进制，从 Cargo 元数据读取版本，从 Mach-O 读取架构。默认使用 ad-hoc 测试签名。用 `ditto` 归档并重新解压验证签名后，在 `target/package-macos/` 输出 ZIP、SHA-256 文件和 JSON。
+
+The packaging workflow can be started manually or called by a release workflow through `uses: ./.github/workflows/package-macos.yml`. It produces the `Crossglide-macos-${{ runner.arch }}` Actions artifact.
 
 作业将测试包上传后按产物 ID 下载，再执行 `python3 packaging/macos/verify.py target/download-macos`。脚本核对 ZIP 校验和、JSON、签名和标准库声明，在两个临时 HOME 启动安装版。它调用与菜单共用的登录项写入和移除函数，核对首次启用后的程序路径，再由隔离的 LaunchAgent 启动安装版，确认两端交换指纹后建立连接，最后清除测试安装。运行记录包含检出的 SHA、产物链接和 ZIP 校验和。本机可对 `target/package-macos` 执行相同的验收，需要已登录的 macOS 图形会话。
 
-私有仓库的产物直接包含 ZIP。公开仓库的产物包含 `.zip.enc`、原始 ZIP 的 SHA-256 文件和 JSON。直接运行 PR 或手动作业时使用一次性随机口令，仅在本次作业内解密验收。要从这些提交另行安装，可在本机检出相同提交并重新构建。
+Private repository artifacts contain the ZIP. Public repository artifacts contain the encrypted `.zip.enc` file, the original ZIP checksum, and the JSON manifest. A manual run generates a one-time passphrase and decrypts the ZIP within the job for verification. To install that build separately, check out the same commit and build it locally.
 
 公开仓库的发布工作流调用本作业时，默认启用交接。维护者用 `openssl rand -hex 32` 生成单行口令，保存为发布工作流可用的 Actions secret `MACOS_PACKAGE_KEY`。调用方将其显式传给构建作业和获授权的验收作业。以下片段在两个独立的运行器之间交接同一个 ZIP，口令缺失时构建作业会报错。
 
@@ -52,8 +54,10 @@ jobs:
 
 正式签名需要 Apple Developer Program 的 **Developer ID Application** 证书和私钥。先将其导入构建机解锁的钥匙串，允许 `codesign` 访问，再设置 `CROSSGLIDE_SIGN_IDENTITY` 为证书名或指纹。脚本启用 Hardened Runtime 并为证书签名请求时间戳。使用 Xcode 的 `xcrun notarytool store-credentials` 创建钥匙串配置（Apple ID、团队 ID、应用专用密码，或 App Store Connect API 密钥）。将配置名传给 `CROSSGLIDE_NOTARY_PROFILE`，脚本提交 ZIP、等待结果、装订并验证票据，再生成最终 ZIP 和校验信息。凭据由发布环境注入。可在干净 Mac 上用 `spctl --assess --type execute --verbose Crossglide.app` 核对正式包。
 
-## 随包许可与公开发布条件
+## Bundle notices and binary distribution
 
-`Contents/Resources/LICENSE` contains the 0BSD license for Crossglide's own code.同目录的 `COPYRIGHT-library.html` 来自构建时 `rustc --print sysroot` 对应的工具链，包含静态链接的 Rust 标准库及其内含组件的许可与版权声明。`THIRD-PARTY.txt` 按当前目标的 Cargo 常规依赖树列出版本、许可表达式和上游地址，附带 crate 内的许可、版权与 NOTICE 文件，包括静态链接的 libopus 的 COPYING 和 ring 的 BoringSSL 声明。对未在 crate 内单独提供许可文件的依赖，另附 dasp 上游的 MIT 声明（`97c3bb9`）、objc2 上游许可说明（`8852b42`），以及 realfft 声明的 MIT 条款与作者信息。新增依赖缺失声明时构建会报错。
+Under `Contents/Resources`, `LICENSE` contains the 0BSD license for Crossglide-owned code. `COPYRIGHT-library.html` comes from the build toolchain’s sysroot and covers the linked Rust standard library and its components. `THIRD-PARTY.txt` lists each external crate in the Mac target’s normal dependency tree with its version, license and upstream URL. It includes license, copyright and NOTICE files from the crate archives, including libopus’s COPYING and ring’s BoringSSL notices.
 
-The locked version of `ring` declares `Apache-2.0 AND ISC`. The locked versions of `cpal`, `tao`, and `gethostname` declare `Apache-2.0`, and `dpi` declares `Apache-2.0 AND MIT`. Before public distribution, verify the bundled notices and provide the corresponding source where the dependencies require it.
+For archives that omit license files, the packager includes reviewed upstream notices for dasp, objc2, dtor, lyon, pathfinder, profiling, stacksafe, svg_fmt, taffy and zune-inflate. It also includes MIT terms and manifest author credits for realfft and the releases listed in `MIT_FROM_MANIFEST`. When updating a dependency, check its archive and the version-specific entries in the [packaging script](package.py). The build stops if a linked archive lacks notices and has no reviewed fallback.
+
+The Mac binary links GPUI 0.2.2, cpal and gethostname under Apache-2.0. The locked version of ring declares `Apache-2.0 AND ISC`. Developers can build and test the app locally from source. Before distributing the binary, verify the packaged licenses and notices against the linked dependencies and provide corresponding source where their licenses require it. [Design and dependencies](../../docs/DESIGN.md#licence-and-dependencies)

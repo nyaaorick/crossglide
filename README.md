@@ -7,7 +7,7 @@
 Glide the pointer off the edge of your Mac's screen and it lands on the PC, driven by the real MacBook trackpad.
 The PC's audio plays out of the Mac. All of it runs over one encrypted connection on your local network, and it's written in Rust.
 
-[![CI](https://github.com/nyaaorick/crossglide/actions/workflows/ci.yml/badge.svg)](https://github.com/nyaaorick/crossglide/actions/workflows/ci.yml)
+[![Local merge checks](https://img.shields.io/badge/merge_checks-local-blue.svg)](docs/CONTRIBUTING.md#before-you-open-a-pull-request)
 [![License: 0BSD](https://img.shields.io/badge/license-0BSD-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/rust-2024-orange.svg)
 ![Status](https://img.shields.io/badge/status-alpha-yellow.svg)
@@ -64,6 +64,8 @@ You need two machines on the same network: a **MacBook** and a **Windows 11 PC**
 | --- | --- |
 | `just tray`, or double-click `scripts/tray.command` | drag `scripts\tray.ps1` into PowerShell |
 | Allow **Accessibility** when asked (System Settings → Privacy & Security): for Terminal, and for **crossglide** if you use *Start at login*. Touch starts by itself once it's allowed | In the tray menu choose **Install touchpad driver** (once) |
+
+On the Mac, choose **Open connection panel** from the menu bar to see the current connection and audio status. Choose it again to bring the same window forward. Closing the panel keeps the tray and agent running. **Quit Crossglide** stops both.
 
 Both tray icons turn green when they're connected, and PC audio starts playing on the Mac. Push the pointer through the left or right edge of the Mac's screen, or press `ctrl+option+cmd+space`, and the MacBook's trackpad and keyboard drive the PC.
 

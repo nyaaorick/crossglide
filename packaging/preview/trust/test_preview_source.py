@@ -36,7 +36,7 @@ class PreviewTest(unittest.TestCase):
         self.prepared = []
 
     def git(self, *args):
-        return subprocess.check_output(["git", *args], cwd=self.repo, text=True,
+        return subprocess.check_output(["git", *args], cwd=self.repo, encoding="utf-8",
                                        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull,
                                             "GIT_CONFIG_NOSYSTEM": "1"}).strip()
 
@@ -74,6 +74,13 @@ class PreviewTest(unittest.TestCase):
         with self.assertRaises((ValueError, subprocess.CalledProcessError)):
             self.prepare(version)
         self.assertEqual(self.prepared, before)
+
+    def test_git_reads_utf8_manifest(self):
+        manifest = '[package]\nname = "demo"\ndescription = "Café"'
+        (self.repo / "Cargo.toml").write_text(manifest, encoding="utf-8")
+        self.git("add", "Cargo.toml")
+        self.git("commit", "-qm", "Add manifest")
+        self.assertEqual(self.git("show", "HEAD:Cargo.toml"), manifest)
 
     def test_current_workspace(self):
         workspace = Path(__file__).resolve().parents[3]
