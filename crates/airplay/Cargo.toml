@@ -9,6 +9,6 @@ publish.workspace = true
 anyhow = "1"
 dirs = "7"
 getrandom = "0.4"
-mdns-sd = { version = "0.22.1", default-features = false }
+mdns-sd = { version = "0.22.1", default-features = false, features = ["async"] }
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt", "signal", "time"] }
+tokio = { version = "1", features = ["net", "macros", "rt", "signal", "time"] }

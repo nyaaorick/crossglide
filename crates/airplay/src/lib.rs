@@ -1,66 +1,60 @@
-//! 按需启动本机的 UxPlay 接收端。Bonjour 和 AirPlay 会话均由子进程持有。
+//! Opt-in AirPlay discovery. An accepted TCP connection is the boundary for future pairing.
 use anyhow::{Context, Result, bail, ensure};
-use mdns_sd::{ServiceDaemon, ServiceEvent};
+use mdns_sd::{DaemonEvent, IfKind, ServiceDaemon, ServiceInfo};
 use std::fs::{self, File};
 use std::io::Write;
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr};
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::NamedTempFile;
+use tokio::net::{TcpListener, TcpStream};
 
 const SERVICE: &str = "_airplay._tcp.local.";
 const NAME: &str = "Crossglide";
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub struct Receiver {
     running: Option<Running>,
 }
 
-// 显式解锁也释放 fork 后尚未 exec 的进程短暂继承的同一把锁。
-struct StateLock(File);
-
-impl Drop for StateLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
-
 struct Running {
-    child: Child,
-    _lock: StateLock,
-    port: u16,
+    listener: TcpListener,
+    publisher: ServiceDaemon,
+    fullname: String,
+    _lock: File,
 }
 
 impl Running {
-    fn stop(&mut self) -> Result<()> {
-        if self.child.try_wait()?.is_none() {
-            self.child.kill()?;
-            self.child.wait()?;
-        }
+    fn withdraw(&self) -> Result<()> {
+        self.publisher
+            .unregister(&self.fullname)?
+            .recv_timeout(CLEANUP_TIMEOUT)?;
         Ok(())
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let _ = self.stop();
+        // shutdown also sends goodbyes for any service still registered on rollback.
+        if let Ok(done) = self.publisher.shutdown() {
+            let _ = done.recv_timeout(CLEANUP_TIMEOUT);
+        }
     }
 }
 
 impl Receiver {
-    /// 等到 Bonjour 已解析本机的设备标识、且控制端口接受连接后返回。
-    pub fn start(&mut self, uxplay: &Path, state_dir: &Path) -> Result<u16> {
-        self.start_checked(uxplay, state_dir, wait_for_service)
+    /// Wait for an announcement on an IPv4 interface before reporting readiness.
+    pub async fn start(&mut self, state_dir: &Path) -> Result<u16> {
+        self.start_checked(state_dir, |_| Ok(())).await
     }
 
-    fn start_checked(
+    async fn start_checked(
         &mut self,
-        uxplay: &Path,
         state_dir: &Path,
-        check: impl FnOnce(&mut Child, &str) -> Result<u16>,
+        check: impl FnOnce(u16) -> Result<()>,
     ) -> Result<u16> {
         if let Some(port) = self.port()? {
             return Ok(port);
@@ -76,48 +70,58 @@ impl Receiver {
             .truncate(false)
             .open(state_dir.join("receiver.lock"))?;
         lock.try_lock().context("接收端状态目录已被占用")?;
-        let lock = StateLock(lock);
         let id = device_id(state_dir)?;
-        // 独立的空配置阻止用户的 ~/.uxplayrc 覆盖 PIN、端口或发布名称。
-        let config = NamedTempFile::new_in(state_dir)?;
-        let child = Command::new(uxplay)
-            .arg("-rc")
-            .arg(config.path())
-            .args(["-n", NAME, "-nh", "-m", &id, "-pin", "-reg"])
-            .arg(state_dir.join("clients"))
-            .arg("-key")
-            .arg(state_dir.join("receiver.pem"))
-            .args(["-vs", "0", "-as", "0"])
-            .stdin(Stdio::null())
-            .spawn()
-            .context("启动 UxPlay 失败")?;
-        let mut running = Running {
-            child,
+        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+        let port = listener.local_addr()?.port();
+        let hostname = format!("crossglide-{}.local.", id.replace(':', ""));
+        let txt = [("deviceid", id.as_str()), ("features", "0x0")];
+        let service =
+            ServiceInfo::new(SERVICE, NAME, &hostname, "", port, &txt[..])?.enable_addr_auto();
+        let running = Running {
+            listener,
+            fullname: service.get_fullname().to_owned(),
+            publisher: ServiceDaemon::new()?,
             _lock: lock,
-            port: 0,
         };
-        running.port = check(&mut running.child, &id)?;
-        let port = running.port;
+        running.publisher.disable_interface(IfKind::IPv6)?;
+        let monitor = running.publisher.monitor()?;
+        running.publisher.register(service)?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match monitor.recv_async().await? {
+                    DaemonEvent::Announce(_, _) => return Ok(()),
+                    DaemonEvent::Error(error) => bail!(error),
+                    _ => (),
+                }
+            }
+        })
+        .await
+        .context("等待 Bonjour 发布超时")??;
+        check(port)?;
         self.running = Some(running);
         Ok(port)
     }
 
-    /// 检查进程是否意外退出，退出后可在同一实例上再次启动。
-    pub fn port(&mut self) -> Result<Option<u16>> {
-        let Some(running) = &mut self.running else {
-            return Ok(None);
-        };
-        if let Some(status) = running.child.try_wait()? {
-            self.running = None;
-            bail!("接收进程意外退出（{status}）");
-        }
-        Ok(Some(running.port))
+    pub fn port(&self) -> Result<Option<u16>> {
+        self.running
+            .as_ref()
+            .map(|r| Ok(r.listener.local_addr()?.port()))
+            .transpose()
+    }
+
+    pub async fn accept(&self) -> Result<(TcpStream, SocketAddr)> {
+        Ok(self
+            .running
+            .as_ref()
+            .context("接收端未启动")?
+            .listener
+            .accept()
+            .await?)
     }
 
     pub fn stop(&mut self) -> Result<()> {
-        if let Some(running) = &mut self.running {
-            running.stop()?;
-            self.running = None;
+        if let Some(running) = self.running.take() {
+            running.withdraw()?;
         }
         Ok(())
     }
@@ -142,109 +146,106 @@ fn device_id(dir: &Path) -> Result<String> {
         .join(":"))
 }
 
-fn wait_for_service(child: &mut Child, id: &str) -> Result<u16> {
-    let browser = ServiceDaemon::new()?;
-    let result = (|| {
-        let events = browser.browse(SERVICE)?;
-        let deadline = Instant::now() + Duration::from_secs(90);
-        while Instant::now() < deadline {
-            if let Some(status) = child.try_wait()? {
-                bail!("发布服务前 UxPlay 已退出（{status}）");
-            }
-            let Ok(ServiceEvent::ServiceResolved(info)) =
-                events.recv_timeout(Duration::from_millis(200))
-            else {
-                continue;
-            };
-            if info
-                .get_property_val_str("deviceid")
-                .is_some_and(|v| v.eq_ignore_ascii_case(id))
-            {
-                let port = info.get_port();
-                TcpStream::connect_timeout(
-                    &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
-                    Duration::from_secs(1),
-                )
-                .context("已发现接收端，但本机控制端口无法连接")?;
-                return Ok(port);
-            }
-        }
-        bail!("等待本机 AirPlay 服务发布超时")
-    })();
-    browser.shutdown()?.recv_timeout(Duration::from_secs(2))?;
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
+    use mdns_sd::ServiceEvent;
+    use std::time::Instant;
     use tempfile::tempdir;
 
     #[test]
-    fn failed_launch_releases_state_for_retry() -> Result<()> {
-        let directory = tempdir()?;
+    fn state_directory_identifies_one_device() -> Result<()> {
+        let first = tempdir()?;
+        let other = tempdir()?;
+        let id = device_id(first.path())?;
+        assert_eq!(device_id(first.path())?, id);
+        assert_ne!(device_id(other.path())?, id);
+        assert_eq!(fs::read(first.path().join("device-id"))?[0] & 3, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_identity_releases_state_for_retry() -> Result<()> {
+        let dir = tempdir()?;
         let mut receiver = Receiver::default();
-        let missing = directory.path().join("missing");
         assert_eq!(receiver.port()?, None);
+        assert!(receiver.accept().await.is_err());
+        fs::write(dir.path().join("device-id"), [])?;
         for _ in 0..2 {
-            let err = receiver.start(&missing, directory.path()).unwrap_err();
-            assert!(err.to_string().contains("启动 UxPlay 失败"), "{err:#}");
+            let err = receiver.start(dir.path()).await.unwrap_err();
+            assert!(err.to_string().contains("设备标识长度错误"));
             assert_eq!(receiver.port()?, None);
             receiver.stop()?;
         }
         Ok(())
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn exit_before_advertising_cleans_up() -> Result<()> {
-        let directory = tempdir()?;
-        let mut receiver = Receiver::default();
-        let error = receiver
-            .start(Path::new("/usr/bin/false"), directory.path())
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("发布服务前 UxPlay 已退出"),
-            "{error:#}"
-        );
-        let lock = File::options()
-            .write(true)
-            .open(directory.path().join("receiver.lock"))?;
-        lock.try_lock()?;
-        assert_eq!(receiver.port()?, None);
-        Ok(())
+    fn wait_for(
+        events: &mdns_sd::Receiver<ServiceEvent>,
+        mut matches: impl FnMut(ServiceEvent) -> bool,
+    ) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if matches(events.recv_deadline(deadline)?) {
+                return Ok(());
+            }
+        }
     }
 
-    #[test]
-    #[ignore = "需要安装 UxPlay 并允许 Bonjour 组播"]
-    fn live_restart() -> Result<()> {
-        let uxplay = std::env::var_os("UXPLAY").context("请设置 UXPLAY 可执行文件路径")?;
-        let directory = tempdir()?;
-        let dir = directory.path();
+    #[tokio::test]
+    #[ignore = "requires local multicast"]
+    async fn live_restart() -> Result<()> {
+        let dir = tempdir()?;
+        let id = device_id(dir.path())?;
+        let browser = ServiceDaemon::new()?;
+        let events = browser.browse(SERVICE)?;
         let mut receiver = Receiver::default();
-        // 发布和监听都已成功、但最后的就绪检查失败，重试必须能占用同一个目录。
-        let mut failed_port = None;
-        let error = receiver
-            .start_checked(uxplay.as_ref(), dir, |child, id| {
-                failed_port = Some(wait_for_service(child, id)?);
-                bail!("模拟就绪检查失败")
+        let mut fullname = String::new();
+        let mut failed_port = 0;
+        let err = receiver
+            .start_checked(dir.path(), |port| {
+                wait_for(&events, |event| match event {
+                    ServiceEvent::ServiceResolved(info)
+                        if info.get_property_val_str("deviceid") == Some(&id)
+                            && info.get_port() == port =>
+                    {
+                        fullname = info.get_fullname().to_owned();
+                        true
+                    }
+                    _ => false,
+                })?;
+                failed_port = port;
+                bail!("injected after resolution")
             })
+            .await
             .unwrap_err();
-        assert_eq!(error.to_string(), "模拟就绪检查失败");
-        TcpListener::bind((Ipv4Addr::UNSPECIFIED, failed_port.unwrap()))?;
+        assert_eq!(err.to_string(), "injected after resolution");
+        let removed =
+            |event| matches!(event, ServiceEvent::ServiceRemoved(_, name) if name == fullname);
+        wait_for(&events, removed)?;
+        std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, failed_port))?;
         assert_eq!(receiver.port()?, None);
 
         for _ in 0..2 {
-            let port = receiver.start(uxplay.as_ref(), dir)?;
-            assert_eq!(receiver.start(uxplay.as_ref(), dir)?, port);
-            let mut other = Receiver::default();
-            assert!(other.start(uxplay.as_ref(), dir).is_err());
+            let port = receiver.start(dir.path()).await?;
+            assert_eq!(receiver.start(dir.path()).await?, port);
+            assert!(Receiver::default().start(dir.path()).await.is_err());
+            wait_for(&events, |event| {
+                matches!(event, ServiceEvent::ServiceResolved(info)
+                if info.get_fullname() == fullname && info.get_property_val_str("deviceid") == Some(&id)
+                && info.get_property_val_str("features") == Some("0x0") && info.get_port() == port)
+            })?;
+            let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
+            let (stream, peer) = receiver.accept().await?;
+            assert_eq!(peer, client.local_addr()?);
+            drop(client);
+            drop(stream);
             receiver.stop()?;
             receiver.stop()?;
-            assert_eq!(receiver.port()?, None);
-            TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
+            wait_for(&events, removed)?;
+            std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
         }
+        browser.shutdown()?.recv_timeout(CLEANUP_TIMEOUT)?;
         Ok(())
     }
 }

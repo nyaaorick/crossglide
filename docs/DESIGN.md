@@ -38,7 +38,7 @@ Crossglide supports exactly one setup: a Mac controls one Windows PC. Anything t
 
 One Rust workspace holds everything. The two machines run the same agent and the same tray app, which differ only in their platform modules. There's no second language and no helper process: the agent runs inside the tray app.
 
-**AirPlay 发现验证（#10）。** 当前验证入口 `crossglide-airplay start` 在单独运行的 Rust 命令中创建一个 `Receiver`。该实例持有状态目录锁并管理 UxPlay 1.73.6 子进程的生命周期。UxPlay 注册 Bonjour 服务、监听控制端口并处理配对；agent 继续通过 UDP 发现 Crossglide 对端。这个原型与上述无辅助进程的架构约定有冲突，接入 Windows 托盘前需要解决。组件许可和接口见[接收端验证记录](airplay.md)。
+The standalone AirPlay command holds the same Rust `Receiver` that a tray can own. Starting it locks the state directory, loads a persistent device ID, binds an IPv4 TCP listener and registers its port with Bonjour. The command reports the peer address of each accepted connection and closes the stream. System pairing and media handling belong after that accept boundary. The agent still uses its own UDP discovery for the QUIC side channel. See the [receiver interfaces and lifecycle](airplay.md).
 
 ```mermaid
 flowchart LR

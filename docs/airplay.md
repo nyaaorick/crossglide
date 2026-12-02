@@ -1,54 +1,49 @@
-# 在 Mac 上验证 AirPlay 接收端发现
+# AirPlay discovery on macOS
 
-接收默认关闭。在接收端机器单独安装 **UxPlay 1.73.6**，先用 `uxplay -v` 核对版本。该版本在 macOS 使用系统 Bonjour；Windows 构建需要 GStreamer 和 Bonjour。安装时需要包含 GStreamer 的 libav、base、good 和 bad 插件。平台构建步骤见 [UxPlay 1.73.6 的说明](https://github.com/FDH2/UxPlay/blob/v1.73.6/README.md)。
-
-在 Crossglide 工作区运行：
+With no arguments, `crossglide-airplay` prints usage and exits. To start the discovery listener from the workspace, run the following command. Append a state directory after `start` to isolate a test run. By default the command uses `crossglide/airplay` under the user's local data directory.
 
 ```sh
-cargo run -p crossglide-airplay -- start
+cargo run --locked -p crossglide-airplay -- start
 ```
 
-若 UxPlay 不在 PATH 中，可在 `start` 后指定可执行文件，再按需指定专用状态目录。默认在用户本地数据目录下的 `crossglide/airplay` 保存设备标识、配对密钥和已登记的客户端。重启时使用同一目录即可保留接收身份。
+Start allocates a free IPv4 TCP port and announces one `Crossglide._airplay._tcp.local.` service. The TXT record contains the persisted six-byte `deviceid` and `features=0x0`. The command prints each accepted peer's address and closes the stream. Press Ctrl+C to stop. On Unix, SIGTERM also withdraws the service. Restart with the same state directory to retain the device ID.
 
-看到终端输出“Crossglide 已发布”后，在发送端 Mac 打开**控制中心 → 屏幕镜像 → Crossglide**。首次连接时按系统提示输入接收端终端显示的 PIN。按 Ctrl+C 停止；用同一命令重新启动。
+## What the tray can use
 
-## 服务与接口
+| Component | Interface and ownership |
+| --- | --- |
+| Crossglide (`GPL-2.0-only`) | A tray can hold a default, inactive `Receiver`. On a Tokio runtime, `start(dir).await` locks the directory, creates or loads the ID and waits for the publisher's announcement. A second start on the same instance returns the active port. The directory lock excludes another process until teardown finishes. |
+| [Tokio 1.54.1](https://docs.rs/tokio/1.54.1/tokio/net/struct.TcpListener.html) (MIT) | `TcpListener::bind` opens the socket in the caller's process. `Receiver::accept` returns the stream and peer address from `TcpListener::accept`. Dropping the listener releases the port. |
+| [mdns-sd 0.22.1](https://docs.rs/mdns-sd/0.22.1/mdns_sd/struct.ServiceDaemon.html) (MIT option of `Apache-2.0 OR MIT`) | `ServiceInfo::new` carries the port and TXT. `register` queues publication and `monitor` reports the announcement. `stop` calls `unregister` and waits for its reply. On drop or failed startup, `shutdown` sends goodbyes for registrations still owned by the daemon. |
 
-- Windows 托盘可持有一个 `crossglide_airplay::Receiver`，在工作线程调用阻塞的 `start` 和 `stop`，用 `port` 检查子进程是否退出。重复启动返回原端口。状态目录上的独占锁防止两个入口同时发布同一身份。
-- UxPlay 持有控制端口，向 Bonjour 注册 `_airplay._tcp` 和 `_raop._tcp`。Rust 入口用 `mdns-sd 0.22.1` 按设备标识解析前者，连通本机控制端口后才报告就绪。失败、停止和释放实例时回收子进程，Bonjour 随注册连接关闭而撤销服务。Crossglide 原有 UDP 发现仍由 agent 负责。[mdns-sd 源包与许可（MIT 或 Apache-2.0）](https://crates.io/crates/mdns-sd/0.22.1)
-- 配对使用 UxPlay 的 `-pin -reg -key`，对应 `/pair-pin-start`、`/pair-setup-pin` 和 `/pair-verify`。本次用 `-vs 0 -as 0` 关闭播放。后续接收首帧可使用同版本的 `-vrtp`，它将镜像会话解密后的 H.264/H.265 编码视频交给 GStreamer RTP 输出管线。[配对处理](https://github.com/FDH2/UxPlay/blob/v1.73.6/lib/raop.c) · [视频输出参数](https://github.com/FDH2/UxPlay/blob/v1.73.6/uxplay.1)
-- Crossglide 的 Rust 入口沿用 GPL-2.0-only。UxPlay 主程序声明 GPL-3.0-or-later，本次通过命令行启动用户单独安装的可执行文件，仓库中没有打包 UxPlay 或其原生库。[UxPlay 主程序的许可声明](https://github.com/FDH2/UxPlay/blob/v1.73.6/uxplay.cpp) · [上游许可证](https://github.com/FDH2/UxPlay/blob/v1.73.6/LICENSE)
+Discovery supplies the address and port at which a sender can open a connection. A future pairing handler must take the accepted stream, handle the system's pairing setup and verification exchanges, persist the pairing keys and authorize the session before delivering media. The device ID is a discovery identifier. The current entry point has no pairing handler, key store or media decoder. It publishes neither pairing flags nor a public key, and registers no audio service. The agent's fingerprint-based UDP discovery is independent of this listener.
 
-## 本机记录
+The screened versions of `cidermill-airplay` (0.2.8), `rairplay` (1.0.0), `rust-airplay` (0.3.2) and `shairplay` (0.13.0) are excluded from the delivery dependencies.
 
-2026-12-02，在 Apple M4 的 macOS 27.2.1（26B131）上，发送端与接收端位于同一台 Mac。以下路径相对于工作树。UxPlay 从标签 `v1.73.6` 构建在 `target/airplay-check/build/uxplay`，链接 GStreamer 1.28.9。验证环境将插件与缓存放在工作树的临时目录：
+## In-process test on the current Mac
 
-```sh
-d="$PWD/target/airplay-check"
-export GST_REGISTRY="$d/minimal.bin" GST_PLUGIN_SYSTEM_PATH_1_0="$d/plugins"
-target/debug/crossglide-airplay start "$d/build/uxplay" "$d/state"
-```
+On December 2, 2026, an Apple M4 running macOS 27.2.1 (26B131) ran the debug command with a temporary home and state directory and `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. UxPlay was absent from that path. With no arguments the command exited successfully, wrote no state and left the Bonjour list without a Crossglide entry.
 
-在另一终端用 `dns-sd -B _airplay._tcp local.` 持续浏览，用 `dns-sd -L Crossglide _airplay._tcp local.` 解析。以下为本机时间：
+During three runs of `target/debug/crossglide-airplay start <state-directory>`, a continuous `dns-sd -B _airplay._tcp local.` browser observed one Crossglide name. Each time, `dns-sd -L Crossglide _airplay._tcp local.` resolved the same hostname and device ID (`96:3F:81:47:18:66`) with `features=0x0`. A second process using that directory failed to acquire the lock. For each resolved port, `lsof -nP -iTCP:<port> -sTCP:LISTEN` identified the command's own PID.
 
-| 时间 | 操作 | 系统与接收端观察 |
+| TCP port | Stop or fault | Independent observation |
 | --- | --- | --- |
-| 05:11:18 | 启动前浏览 | 列表中只有系统的 MacBook Air (2) |
-| 05:15:11 | 启动 | 接口 1 和 11 分别报告同名 `Add`。解析到 TCP 64782，TXT 中有 `pw=true`。向该端口发送 `GET /info RTSP/1.0` 得到 `RTSP/1.0 200 OK`，响应中的名称为 Crossglide，型号为 AppleTV3,2 |
-| 05:15:39 | Ctrl+C | 两个接口均报告 `Rmv`。本机 Python 套接字随后成功绑定 `0.0.0.0:64782` |
-| 05:15:46 | 原目录重启 | 两个接口各报告一个 `Crossglide._airplay._tcp.local.`，端口变为 64878，TXT 的 `deviceid` 和 `pk` 与上次一致。`lsof -nP -iTCP:64878 -sTCP:LISTEN` 显示同一 UxPlay 进程持有 IPv4 和 IPv6 监听 |
-| 05:16:47 | 再次停止 | 两个接口均报告 `Rmv` |
+| 52435 | SIGINT after a loopback TCP connection | CLI logged the peer port, exited 0 and the browser reported removal. |
+| 52441 | SIGTERM after a loopback TCP connection | Same ID after restart, matching peer port in the CLI, exit 0 and removal. |
+| 52448 | Closed the CLI's stdout reader after resolution, then connected | Writing the peer event returned `Broken pipe (os error 32)`. The CLI exited 1 and the browser reported removal. |
 
-另一次运行中，本机通过 TCP 49204 发送 `POST /pair-pin-start RTSP/1.0`，收到 `RTSP/1.0 200 OK`。向 Rust 入口发送 `SIGTERM` 后退出码为 0，同一端口重新绑定成功。
+After each removal a fresh socket with `SO_REUSEADDR` bound and listened on the same wildcard address and port. The system browser reported these entries on interface 1 (loopback). A separate 20-second browse did not show Crossglide on interface 11. Discovery from another LAN device and the native Screen Mirroring list remain unverified.
 
-**控制中心点选待验证。** 尝试读取控制中心时，System Events 返回 `osascript is not allowed assistive access. (-1719)`。本次无人值守会话未能观察“屏幕镜像”列表、点选设备或记录由系统点选触发的配对事件。上述请求由本机协议探针发起。首帧见 #12，扩展桌面见 #13。
-
-## 启停和失败清理测试
-
-`cargo test -p crossglide-airplay` 覆盖找不到可执行文件、进程在发布前退出、失败后释放状态锁。安装上述版本并允许 Bonjour 组播后，运行实机测试：
+To repeat the library regression on a host with local multicast, run:
 
 ```sh
-UXPLAY="$(command -v uxplay)" cargo test -p crossglide-airplay live_restart -- --ignored
+cargo test --locked -p crossglide-airplay live_restart -- --ignored
 ```
 
-该测试在真实服务已经发布后注入就绪检查失败，重新绑定原端口，再用同一实例完成两轮启动和停止，同时检查重复调用与第二实例争用。
+An independent browser resolves the service before the test injects a startup error. The test observes removal and rebinds the port, then reuses the same receiver and directory for two start/stop cycles. It checks repeated calls, directory contention, the resolved name, ID, feature bits and port, accepted peer address, withdrawal and rebinding. The regular suite also covers an invalid identity file and release of the directory lock.
+
+## Earlier UxPlay comparison
+
+An earlier local prototype launched a separately built [UxPlay 1.73.6](https://github.com/FDH2/UxPlay/tree/v1.73.6) (main program GPL-3.0-or-later) with GStreamer 1.28.9. On the same Mac, Bonjour added and removed its service on interfaces 1 and 11. Across two starts, ports changed from 64782 to 64878 while `deviceid` and `pk` stayed stable. A local probe received `RTSP/1.0 200 OK` for `GET /info` and, in a separate run, for `POST /pair-pin-start`. Those protocol responses came from UxPlay.
+
+The earlier Control Center automation returned `osascript is not allowed assistive access. (-1719)`. Issue #28 tracks native list appearance, selection with a corresponding receiver event, disappearance on stop, and a single entry after restart. Issue #12 tracks the first authorized frame and #13 tracks extended desktop operation.

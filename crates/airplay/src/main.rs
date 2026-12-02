@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use crossglide_airplay::Receiver;
+use std::io::{Write, stdout};
 use std::path::PathBuf;
-use std::time::Duration;
 
 #[cfg(unix)]
 fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
@@ -25,16 +25,12 @@ fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let Some(command) = args.next() else {
-        println!("运行 crossglide-airplay start [UxPlay路径 [状态目录]] 启动。");
+        println!("运行 crossglide-airplay start [状态目录] 启动。");
         return Ok(());
     };
-    let uxplay = args
-        .next()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| "uxplay".into());
     let state_dir = args.next().map(PathBuf::from);
     if command != "start" || args.next().is_some() {
-        bail!("用法：crossglide-airplay start [UxPlay路径 [状态目录]]");
+        bail!("用法：crossglide-airplay start [状态目录]");
     }
     let dir = state_dir
         .or_else(|| dirs::data_local_dir().map(|p| p.join("crossglide/airplay")))
@@ -42,13 +38,16 @@ async fn main() -> Result<()> {
     let interrupt = stop_signal()?;
     tokio::pin!(interrupt);
     let mut receiver = Receiver::default();
-    let port = receiver.start(&uxplay, &dir)?;
-    println!("Crossglide 已发布，TCP {port}。按 Ctrl+C 停止。");
+    let port = receiver.start(&dir).await?;
+    writeln!(stdout(), "Crossglide 已发布，TCP {port}。按 Ctrl+C 停止。")?;
     loop {
         tokio::select! {
             biased;
             _ = &mut interrupt => break,
-            _ = tokio::time::sleep(Duration::from_secs(1)) => { receiver.port()?; }
+            connection = receiver.accept() => {
+                let (_stream, peer) = connection?;
+                writeln!(stdout(), "收到来自 {peer} 的 TCP 连接。")?;
+            }
         }
     }
     receiver.stop()?;

@@ -42,10 +42,10 @@ M1 and M2 are independent and can run in parallel.
 
 Each milestone lists its tasks and a **Done when** condition. A milestone is finished when that condition has been checked on the real Mac and PC, not only in tests.
 
-### AirPlay 屏幕镜像
+### AirPlay screen mirroring
 
-- **接收端发现（#10），待验收。** 同一台 Mac 上已观察到 Bonjour 发布与撤销、停止后端口可重新绑定、原目录重启后保留设备身份。仍需在控制中心观察 Crossglide 出现，点选并记录接收端事件，再确认停止后条目消失、重启后仅显示一条。当前原型使用外部 UxPlay，运行架构仍待解决。见[命令和实测记录](docs/airplay.md)。
-- 系统授权后的镜像首帧由 #12 验收，扩展桌面由 #13 验收。
+- **Discovery (#10).** The in-process receiver has been tested on macOS for Bonjour publication and withdrawal, TCP acceptance, cleanup after failure and stable identity across restarts. #28 tracks the four Control Center observations on an authorized Mac: appearance, a connection on selection, disappearance on stop and a single entry after restart. See the [Mac test record](docs/airplay.md).
+- #12 tracks the first frame after system authorization. #13 tracks extended desktop operation.
 
 ## M0: Workspace
 
