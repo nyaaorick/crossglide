@@ -8,7 +8,7 @@ Glide the pointer off the edge of your Mac's screen and it lands on the PC, driv
 The PC's audio plays out of the Mac. All of it runs over one encrypted connection on your local network, and it's written in Rust.
 
 [![CI](https://github.com/nyaaorick/crossglide/actions/workflows/ci.yml/badge.svg)](https://github.com/nyaaorick/crossglide/actions/workflows/ci.yml)
-[![License: GPL v2](https://img.shields.io/badge/license-GPL--2.0-blue.svg)](LICENSE)
+[![License: 0BSD](https://img.shields.io/badge/license-0BSD-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/rust-2024-orange.svg)
 ![Status](https://img.shields.io/badge/status-alpha-yellow.svg)
 
@@ -66,6 +66,10 @@ You need two machines on the same network: a **MacBook** and a **Windows 11 PC**
 Both tray icons turn green when they're connected, and PC audio starts playing on the Mac. Push the pointer through the left or right edge of the Mac's screen, or press `ctrl+option+cmd+space`, and the MacBook's trackpad and keyboard drive the PC.
 
 Settings live in `agent.toml` in `~/Library/Application Support/crossglide` on the Mac and `%APPDATA%\crossglide` on the PC (`[touch] edges`, `hotkey`, and whether the Command key acts as Windows or Ctrl). Logs are in `agent.log` beside it.
+
+## AirPlay discovery
+
+Discovery is off by default. On a Mac with Crossglide installed in Applications, run `/Applications/Crossglide.app/Contents/MacOS/crossglide airplay start` to advertise Crossglide over Bonjour and listen for TCP connections. Press Ctrl+C to withdraw the service. The installed app runs the listener in process. System pairing, video and a tray switch are still pending. See the [commands and Mac test results](docs/airplay.md).
 
 ## Repository
 

@@ -42,6 +42,11 @@ M1 and M2 are independent and can run in parallel.
 
 Each milestone lists its tasks and a **Done when** condition. A milestone is finished when that condition has been checked on the real Mac and PC, not only in tests.
 
+### AirPlay screen mirroring
+
+- **Discovery (#10).** The packaged macOS app has been tested for Bonjour publication and withdrawal on Wi-Fi, TCP acceptance, cleanup after failure and stable identity across restarts. #28 tracks the four Control Center observations on an authorized Mac: appearance, a connection on selection, disappearance on stop and a single entry after restart. See the [Mac test record](docs/airplay.md).
+- #12 tracks the first frame after system authorization. #13 tracks extended desktop operation.
+
 ## M0: Workspace
 
 Set up only what audio needs. The UI crate waits until [M6](#later-milestones).
