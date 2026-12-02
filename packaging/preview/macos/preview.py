@@ -142,6 +142,7 @@ class Transaction:
             sync_dir(self.directory.parent)
         self.journal.unlink()
         sync_dir(self.journal.parent)
+        self.record = {}
 
     def current(self):
         return self.version.read_text(encoding="ascii").strip()
@@ -169,6 +170,24 @@ class Transaction:
         if (app.stat().st_ino != self.record["old_inode"]
                 or build.validate(app, self.record["old"]) != self.record["old_hash"]):
             raise ValueError("The previous installation has changed")
+
+    def check(self):
+        if self.record:
+            phase = self.record["phase"]
+            if phase == "prepared":
+                return 10
+            if phase != "preparing":
+                raise ValueError("Run recover to finish the interrupted preview transaction")
+            if self.current() != self.record["old"]:
+                raise ValueError("Installed version record changed during preparation")
+            self.verify_old(self.app)
+            self.clear()
+
+        version = preview_source.newest_version(self.current())
+        if version is None:
+            return 0
+        self.prepare(version)
+        return 10
 
     def validate_stage(self):
         r = self.record
@@ -269,15 +288,7 @@ def main(argv=None):
         if args.command == "prepare":
             tx.prepare(args.version)
         elif args.command == "check":
-            if tx.record:
-                if tx.record["phase"] != "prepared":
-                    raise ValueError("Run recover to finish the interrupted preview transaction")
-            else:
-                version = preview_source.newest_version(tx.current())
-                if version is None:
-                    return 0
-                tx.prepare(version)
-            return 10
+            return tx.check()
         elif args.command == "apply-from-tray":
             tx.apply_from_tray(args.tray_pid)
         elif args.command == "apply-on-exit":
