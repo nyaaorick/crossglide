@@ -39,7 +39,7 @@ Use the build and test recipes above to exercise platform behavior. The macOS an
 - [ ] `just test` passes, and new logic has a unit test beside it (tests live in a `#[cfg(test)]` module in the same file)
 - [ ] `just deny` passes if you added a dependency
 - [ ] Docs are updated: [README.md](../README.md) for what users see, [docs/DESIGN.md](DESIGN.md) for how and why, [ROADMAP.md](../ROADMAP.md) for status
-- [ ] One change per pull request, with a commit message like `feat(touch): …` or `fix(audio): …`
+- [ ] Use a commit message like `feat(touch): …` or `fix(audio): …`
 
 ## Windows 测试包
 
