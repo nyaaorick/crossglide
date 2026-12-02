@@ -8,13 +8,37 @@ use gpui::{
     WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+use objc2_app_kit::{
+    NSAccessibility, NSAccessibilityStaticTextRole, NSApplication, NSApplicationActivationPolicy,
+    NSView,
+};
+use objc2_foundation::NSString;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tokio::sync::mpsc;
 use tray_icon::menu::MenuEvent;
 
 use super::{Agent, REFRESH, Tray, View, hint::HintWindow, view};
 
 struct ConnectionPanel(View);
+
+impl ConnectionPanel {
+    fn new(status: View, window: &Window) -> Self {
+        // GPUI paints text into a Metal layer. Expose the same two lines to VoiceOver.
+        if let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::AppKit(handle) = handle.as_raw()
+        {
+            // The window handle borrows GPUI’s live NSView on the AppKit main thread.
+            let native = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+            native.setAccessibilityElement(true);
+            native.setAccessibilityRole(Some(unsafe { NSAccessibilityStaticTextRole }));
+            native.setAccessibilityLabel(Some(&NSString::from_str(&format!(
+                "{}. {}",
+                status.headline, status.detail
+            ))));
+        }
+        Self(status)
+    }
+}
 
 impl Render for ConnectionPanel {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -68,8 +92,8 @@ impl MacTray {
         }
         if let Some(panel) = self.panel
             && panel
-                .update(cx, |panel, _, cx| {
-                    panel.0 = status.clone();
+                .update(cx, |panel, window, cx| {
+                    *panel = ConnectionPanel::new(status.clone(), window);
                     cx.notify();
                 })
                 .is_err()
@@ -102,7 +126,9 @@ impl MacTray {
         };
         // refresh() runs before the tray starts receiving menu events.
         let status = self.tray.shown.clone().expect("tray has an initial status");
-        match cx.open_window(options, |_, cx| cx.new(|_| ConnectionPanel(status))) {
+        match cx.open_window(options, |window, cx| {
+            cx.new(|_| ConnectionPanel::new(status, window))
+        }) {
             Ok(panel) => self.panel = Some(panel),
             Err(error) => tracing::warn!("can't open the connection panel: {error:#}"),
         }
