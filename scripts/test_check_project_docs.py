@@ -7,6 +7,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from textwrap import indent
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = "scripts/check_project_docs.py"
@@ -48,8 +49,10 @@ class ProjectDocsTests(unittest.TestCase):
         start = guide.index("Run the local merge gate")
         end = guide.index("\n", start)
         example = f"```sh\n# Run the gate\n{command}\n```"
-        path.write_text(guide[:start] + example + guide[end:], encoding="utf-8")
-        subprocess.run([sys.executable, CHECK], cwd=self.copy, check=True)
+        for block in [example, "1. Run the gate\n\n" + indent(example, "    ")]:
+            with self.subTest(block=block):
+                path.write_text(guide[:start] + block + guide[end:], encoding="utf-8")
+                subprocess.run([sys.executable, CHECK], cwd=self.copy, check=True)
 
     def test_lint_rejects_stale_documents(self):
         actions = "https://github.com/nyaaorick/crossglide/actions/workflows/ci.yml"
@@ -80,6 +83,9 @@ class ProjectDocsTests(unittest.TestCase):
             for opening, closing in [("<!--", "-->"), ("```md", "```"), ("~~~md", "~~~")]:
                 example = f"{opening}\n{line}\n{closing}\n"
                 cases.append((name, line, example + line.replace(old, new), field))
+                if opening != "<!--":
+                    example = "1. Markdown example\n\n" + indent(example, "    ") + "\n"
+                    cases.append((name, line, example + line.replace(old, new), field))
         cases.extend([
             (README, GUIDE + "#", "README.md#", "README.md: merge-check badge destination"),
             (README, "#before-you-open-a-pull-request", "#missing-heading",

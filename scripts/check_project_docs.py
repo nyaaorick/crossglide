@@ -14,8 +14,23 @@ GATE = "python3 scripts/local-ci.py --base origin/main"
 def read_markdown(path, *, include_examples=False):
     """Return (line, is_example) pairs for prose and fenced example contents."""
     fence = ""
+    list_indents = []
     in_comment = False
     for line in Path(path).read_text(encoding="utf-8").splitlines():
+        line = line.expandtabs(4)
+        indent = len(line) - len(line.lstrip(" "))
+        # Fence indentation is relative to the containing list item's content.
+        while line.strip() and list_indents and indent < list_indents[-1]:
+            list_indents.pop()
+            fence = ""
+        if list_indents:
+            line = line[list_indents[-1]:]
+        if not fence and not in_comment:
+            item = re.match(r"^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?: {1,4}(?! )| )", line)
+            if item:
+                list_indents.append((list_indents[-1] if list_indents else 0) + item.end())
+                line = line[item.end():]
+
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
         if fence:
             if marker and marker[1].startswith(fence) and not marker[2].strip(" \t"):
@@ -109,7 +124,7 @@ def check():
     for heading, text in sections(read_markdown(path, include_examples=True)):
         slug = re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-")
         if slug == anchor:
-            if f"`{GATE}`" not in text and GATE not in text.splitlines():
+            if f"`{GATE}`" not in text and GATE not in (line.strip() for line in text.splitlines()):
                 yield f"README.md: merge-check badge: {targets[0]} must document `{GATE}`"
             return
     yield f"README.md: merge-check badge heading: {targets[0]} does not exist"
