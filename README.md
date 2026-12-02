@@ -31,6 +31,8 @@ Software KVMs move a mouse pointer. Crossglide moves a **touchpad**.
 
 Crossglide 处于 **alpha** 阶段。Mac 测试包的安装和配对见 [macOS 平台说明](packaging/macos/README.md)。Windows x86_64 MSI 目前仅供构建验证，构建、安装、配对和升级步骤见 [Windows 安装说明](packaging/windows/README.md)。下方保留双平台源码调试流程。
 
+For locally built personal previews, see [how to pin the owner key and verify the source](docs/personal-preview-source.md).
+
 | Feature | Status |
 | --- | --- |
 | Encrypted side channel (QUIC, pinned fingerprints, reconnect, clock sync) | Working |
