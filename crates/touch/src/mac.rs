@@ -78,8 +78,28 @@ unsafe extern "C" {
 type Sink = Box<dyn FnMut(Vec<Contact>, u32) + Send>;
 
 struct CaptureState {
+    started: Instant,
     tracker: Tracker,
     sink: Sink,
+}
+
+impl CaptureState {
+    fn new(sink: Sink) -> Self {
+        Self {
+            started: Instant::now(),
+            tracker: Tracker::default(),
+            sink,
+        }
+    }
+
+    fn frame(&mut self, entered: Instant, fingers: &[Finger], time: u32) {
+        // 回调可能在取锁前跨过新句柄或新接管。先判定归属，再更新触点槽位。
+        if entered > self.started
+            && let Some(contacts) = self.tracker.update(fingers)
+        {
+            (self.sink)(contacts, time);
+        }
+    }
 }
 
 static CAPTURE: Mutex<Option<CaptureState>> = Mutex::new(None);
@@ -91,6 +111,7 @@ extern "C" fn on_frame(
     timestamp: f64,
     _frame: c_int,
 ) -> c_int {
+    let entered = Instant::now();
     let fingers = if fingers.is_null() || count <= 0 {
         &[][..]
     } else {
@@ -108,9 +129,8 @@ extern "C" fn on_frame(
         .collect();
     if let Ok(mut state) = CAPTURE.lock()
         && let Some(state) = state.as_mut()
-        && let Some(contacts) = state.tracker.update(&fingers)
     {
-        (state.sink)(contacts, (timestamp * 10_000.0) as u64 as u32);
+        state.frame(entered, &fingers, (timestamp * 10_000.0) as u64 as u32);
     }
     0
 }
@@ -126,6 +146,12 @@ unsafe impl Send for Capture {}
 unsafe impl Sync for Capture {}
 
 impl Capture {
+    /// 开始一轮独立的触点跟踪，已经进入回调的旧样本不会交给新的接收者。
+    pub fn replace_sink(&self, sink: impl FnMut(Vec<Contact>, u32) + Send + 'static) {
+        let mut state = CAPTURE.lock().expect("trackpad capture lock poisoned");
+        *state = Some(CaptureState::new(Box::new(sink)));
+    }
+
     /// 没有手指按下时也能检查采集是否存活。
     pub fn is_running(&self) -> bool {
         // SAFETY: self.list 在整个查询期间持有 self.device。
@@ -179,10 +205,7 @@ pub fn open_capture(
         return Err("this Mac has no trackpad".into());
     };
     let capture = Capture { list, device };
-    *state = Some(CaptureState {
-        tracker: Tracker::default(),
-        sink: Box::new(sink),
-    });
+    *state = Some(CaptureState::new(Box::new(sink)));
     drop(state);
     // SAFETY: capture 持有设备引用，在释放时注销回调。
     unsafe {
@@ -770,6 +793,31 @@ mod tests {
             let capture = open_capture(|_, _| {}).expect("启动触控板采集");
             assert!(capture.is_running());
         }
+    }
+
+    #[test]
+    fn callbacks_from_before_a_handoff_leave_the_new_tracker_empty() {
+        let (sender, reports) = mpsc::channel();
+        let mut current = CaptureState::new(Box::new(move |contacts, time| {
+            sender.send((contacts, time)).unwrap();
+        }));
+        let touch = Finger {
+            identifier: 42,
+            touching: true,
+            x: 0.5,
+            y: 0.5,
+        };
+        let before = current.started - Duration::from_millis(1);
+        let after = current.started + Duration::from_millis(1);
+        current.frame(before, &[touch], 1);
+        current.frame(after, &[], 2);
+        current.frame(after, &[touch], 3);
+        let (contacts, time) = reports.try_recv().expect("收到新轮首帧");
+        assert_eq!(time, 3);
+        assert_eq!(contacts.len(), 1);
+        assert!(contacts[0].tip);
+        assert_eq!(contacts[0].id, 0);
+        assert!(reports.try_recv().is_err());
     }
 
     #[test]
