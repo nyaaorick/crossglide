@@ -1,18 +1,29 @@
 //! Opt-in AirPlay discovery. An accepted TCP connection is the boundary for future pairing.
-use anyhow::{Context, Result, bail, ensure};
-use mdns_sd::{DaemonEvent, IfKind, ServiceDaemon, ServiceInfo};
+mod command;
+pub use command::run_command;
+
+use anyhow::{Context, Result, ensure};
+#[cfg(target_os = "macos")]
+#[path = "bonjour.rs"]
+mod publication;
+#[cfg(not(target_os = "macos"))]
+#[path = "mdns.rs"]
+mod publication;
+use publication::Publisher;
 use std::fs::{self, File};
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
+#[cfg(not(target_os = "macos"))]
 use std::time::Duration;
 use tempfile::NamedTempFile;
 use tokio::net::{TcpListener, TcpStream};
 
+#[cfg(not(target_os = "macos"))]
 const SERVICE: &str = "_airplay._tcp.local.";
-const NAME: &str = "Crossglide";
+#[cfg(not(target_os = "macos"))]
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
@@ -22,27 +33,8 @@ pub struct Receiver {
 
 struct Running {
     listener: TcpListener,
-    publisher: ServiceDaemon,
-    fullname: String,
+    publisher: Publisher,
     _lock: File,
-}
-
-impl Running {
-    fn withdraw(&self) -> Result<()> {
-        self.publisher
-            .unregister(&self.fullname)?
-            .recv_timeout(CLEANUP_TIMEOUT)?;
-        Ok(())
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        // shutdown also sends goodbyes for any service still registered on rollback.
-        if let Ok(done) = self.publisher.shutdown() {
-            let _ = done.recv_timeout(CLEANUP_TIMEOUT);
-        }
-    }
 }
 
 impl Receiver {
@@ -69,34 +61,17 @@ impl Receiver {
             .create(true)
             .truncate(false)
             .open(state_dir.join("receiver.lock"))?;
-        lock.try_lock().context("接收端状态目录已被占用")?;
+        lock.try_lock()
+            .context("receiver state directory is in use")?;
         let id = device_id(state_dir)?;
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
         let port = listener.local_addr()?.port();
-        let hostname = format!("crossglide-{}.local.", id.replace(':', ""));
-        let txt = [("deviceid", id.as_str()), ("features", "0x0")];
-        let service =
-            ServiceInfo::new(SERVICE, NAME, &hostname, "", port, &txt[..])?.enable_addr_auto();
+        let publisher = Publisher::register(&id, port).await?;
         let running = Running {
             listener,
-            fullname: service.get_fullname().to_owned(),
-            publisher: ServiceDaemon::new()?,
+            publisher,
             _lock: lock,
         };
-        running.publisher.disable_interface(IfKind::IPv6)?;
-        let monitor = running.publisher.monitor()?;
-        running.publisher.register(service)?;
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                match monitor.recv_async().await? {
-                    DaemonEvent::Announce(_, _) => return Ok(()),
-                    DaemonEvent::Error(error) => bail!(error),
-                    _ => (),
-                }
-            }
-        })
-        .await
-        .context("等待 Bonjour 发布超时")??;
         check(port)?;
         self.running = Some(running);
         Ok(port)
@@ -113,7 +88,7 @@ impl Receiver {
         Ok(self
             .running
             .as_ref()
-            .context("接收端未启动")?
+            .context("receiver is inactive")?
             .listener
             .accept()
             .await?)
@@ -121,7 +96,7 @@ impl Receiver {
 
     pub fn stop(&mut self) -> Result<()> {
         if let Some(running) = self.running.take() {
-            running.withdraw()?;
+            running.publisher.withdraw()?;
         }
         Ok(())
     }
@@ -138,7 +113,7 @@ fn device_id(dir: &Path) -> Result<String> {
         file.persist_noclobber(&path)?;
     }
     let bytes = fs::read(path)?;
-    ensure!(bytes.len() == 6, "接收端设备标识长度错误");
+    ensure!(bytes.len() == 6, "invalid device ID length");
     Ok(bytes
         .iter()
         .map(|b| format!("{b:02X}"))
@@ -147,10 +122,14 @@ fn device_id(dir: &Path) -> Result<String> {
 }
 
 #[cfg(test)]
+#[cfg_attr(target_os = "macos", path = "bonjour_browser.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "mdns_browser.rs")]
+mod test_browser;
+
+#[cfg(test)]
 mod tests {
+    use super::test_browser::Browser;
     use super::*;
-    use mdns_sd::ServiceEvent;
-    use std::time::Instant;
     use tempfile::tempdir;
 
     #[test]
@@ -173,23 +152,11 @@ mod tests {
         fs::write(dir.path().join("device-id"), [])?;
         for _ in 0..2 {
             let err = receiver.start(dir.path()).await.unwrap_err();
-            assert!(err.to_string().contains("设备标识长度错误"));
+            assert!(err.to_string().contains("invalid device ID length"));
             assert_eq!(receiver.port()?, None);
             receiver.stop()?;
         }
         Ok(())
-    }
-
-    fn wait_for(
-        events: &mdns_sd::Receiver<ServiceEvent>,
-        mut matches: impl FnMut(ServiceEvent) -> bool,
-    ) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            if matches(events.recv_deadline(deadline)?) {
-                return Ok(());
-            }
-        }
     }
 
     #[tokio::test]
@@ -197,32 +164,19 @@ mod tests {
     async fn live_restart() -> Result<()> {
         let dir = tempdir()?;
         let id = device_id(dir.path())?;
-        let browser = ServiceDaemon::new()?;
-        let events = browser.browse(SERVICE)?;
+        let browser = Browser::new()?;
         let mut receiver = Receiver::default();
-        let mut fullname = String::new();
         let mut failed_port = 0;
         let err = receiver
             .start_checked(dir.path(), |port| {
-                wait_for(&events, |event| match event {
-                    ServiceEvent::ServiceResolved(info)
-                        if info.get_property_val_str("deviceid") == Some(&id)
-                            && info.get_port() == port =>
-                    {
-                        fullname = info.get_fullname().to_owned();
-                        true
-                    }
-                    _ => false,
-                })?;
+                browser.resolved(&id, port)?;
                 failed_port = port;
-                bail!("injected after resolution")
+                anyhow::bail!("injected after resolution")
             })
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "injected after resolution");
-        let removed =
-            |event| matches!(event, ServiceEvent::ServiceRemoved(_, name) if name == fullname);
-        wait_for(&events, removed)?;
+        browser.removed()?;
         std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, failed_port))?;
         assert_eq!(receiver.port()?, None);
 
@@ -230,11 +184,7 @@ mod tests {
             let port = receiver.start(dir.path()).await?;
             assert_eq!(receiver.start(dir.path()).await?, port);
             assert!(Receiver::default().start(dir.path()).await.is_err());
-            wait_for(&events, |event| {
-                matches!(event, ServiceEvent::ServiceResolved(info)
-                if info.get_fullname() == fullname && info.get_property_val_str("deviceid") == Some(&id)
-                && info.get_property_val_str("features") == Some("0x0") && info.get_port() == port)
-            })?;
+            browser.resolved(&id, port)?;
             let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
             let (stream, peer) = receiver.accept().await?;
             assert_eq!(peer, client.local_addr()?);
@@ -242,10 +192,9 @@ mod tests {
             drop(stream);
             receiver.stop()?;
             receiver.stop()?;
-            wait_for(&events, removed)?;
+            browser.removed()?;
             std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
         }
-        browser.shutdown()?.recv_timeout(CLEANUP_TIMEOUT)?;
         Ok(())
     }
 }

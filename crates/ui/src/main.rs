@@ -42,6 +42,14 @@ const LOCK_FILE: &str = "crossglide.lock";
 const LINE: usize = 90;
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("airplay")) {
+        if let Err(error) = crossglide_airplay::run_command("crossglide airplay", args) {
+            eprintln!("error: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // The elevated copy the tray starts to install the touchpad driver: no tray, no lock.
     if std::env::args().any(|arg| arg == driver::FLAG) {
         std::process::exit(driver::run_elevated());

@@ -526,6 +526,7 @@ dependencies = [
  "anyhow",
  "dirs",
  "getrandom 0.4.3",
+ "if-addrs",
  "mdns-sd",
  "tempfile",
  "tokio",
@@ -569,6 +570,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossglide-agent",
+ "crossglide-airplay",
  "crossglide-audio",
  "crossglide-touch",
  "dirs",
