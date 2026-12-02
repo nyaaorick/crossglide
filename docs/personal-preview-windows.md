@@ -5,15 +5,26 @@ Use Windows 11 x64 and the Windows account that will run Crossglide. Each approv
 ## Bootstrap once
 
 1. Install native x64 Python 3.11 or newer, Git, OpenSSH with `ssh-keygen -Y verify`, and the [Windows release build prerequisites](../packaging/windows/README.md). Run the helper from a trusted environment as the current user.
-2. Obtain reviewed copies of `packaging/preview/trust/preview_source.py` and `packaging/preview/windows/{preview.py,native.py,build.py}` from a trusted bootstrap. Put the four files together in a private directory outside the application and source checkouts. The commands below use `%LOCALAPPDATA%\CrossglidePreview`.
+2. Obtain reviewed copies of `packaging/preview/trust/preview_source.py` and `packaging/preview/windows/{preview.py,native.py,build.py}` from a trusted bootstrap. Put the four files together in a private directory outside the application and source checkouts. From the root of the reviewed bootstrap copy, install the helpers once:
+
+   ```powershell
+   $preview = Join-Path $env:LOCALAPPDATA 'CrossglidePreview'
+   New-Item -ItemType Directory -Path $preview -ErrorAction Stop | Out-Null
+   Copy-Item -LiteralPath 'packaging/preview/trust/preview_source.py' -Destination $preview
+   foreach ($name in 'preview.py', 'native.py', 'build.py') {
+       Copy-Item -LiteralPath "packaging/preview/windows/$name" -Destination $preview
+   }
+   ```
+
 3. Install the owner's Ed25519 public key there as `owner.pub`. Compare the **full fingerprint** against the one obtained independently from the owner's signing machine. The [source approval guide](personal-preview-source.md) gives the tag format, signing commands and pin rotation procedure.
 4. Create and select the [local personal preview signing certificate](../packaging/preview/windows/signing.md). Use the same PowerShell session for the build.
 5. On a fresh preview installation, initialize the version marker. Existing source-run pairing and configuration can stay in place. Quit a source-run tray before starting the installed tray, since both use the same per-user tray lock.
 
 ```powershell
-$preview = Join-Path $env:LOCALAPPDATA 'CrossglidePreview'
 ssh-keygen -lf "$preview\owner.pub" -E sha256
-New-Item -Path "$preview\installed-version" -ItemType File -Value 'uninstalled' -ErrorAction Stop
+# Continue only after the fingerprint matches the independently obtained one.
+New-Item -Path "$preview\installed-version" -ItemType File -ErrorAction Stop |
+    Set-Content -Encoding ascii -Value 'uninstalled'
 ```
 
 Keep this directory across upgrades. If the PC already has a Crossglide MSI installation, the helper requires its matching preview journal and retained MSI. It refuses to take over an unrelated installation. Preserve a backup of the helper directory, including the pin, version marker, journal and packages.
