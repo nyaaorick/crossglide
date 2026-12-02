@@ -72,7 +72,6 @@ unsafe extern "C" {
     fn MTDeviceStart(device: MtDevice, mode: c_int);
     fn MTDeviceStop(device: MtDevice);
     fn MTDeviceIsRunning(device: MtDevice) -> bool;
-    fn MTDeviceIsAlive(device: MtDevice) -> bool;
 }
 
 /// Receives each frame's contacts and its time in 100 µs, on the framework's thread.
@@ -130,7 +129,7 @@ impl Capture {
     /// 没有手指按下时也能检查采集是否存活。
     pub fn is_running(&self) -> bool {
         // SAFETY: self.list 在整个查询期间持有 self.device。
-        unsafe { MTDeviceIsAlive(self.device) && MTDeviceIsRunning(self.device) }
+        unsafe { MTDeviceIsRunning(self.device) }
     }
 }
 
@@ -649,6 +648,15 @@ pub fn start_tap(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "需要带触控板的 Mac"]
+    fn capture_can_restart_after_drop() {
+        for _ in 0..2 {
+            let capture = start_capture(|_, _| {}).expect("启动触控板采集");
+            assert!(capture.is_running());
+        }
+    }
 
     #[test]
     fn the_finger_layout_matches_the_framework() {
