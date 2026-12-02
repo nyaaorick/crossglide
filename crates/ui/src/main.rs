@@ -65,7 +65,7 @@ fn main() {
         error!("crossglide crashed: {panic}");
         default_hook(panic);
     }));
-    info!("tray app started");
+    info!(executable = ?std::env::current_exe().ok(), "tray app started");
     // So login starts this build from now on, not an older one.
     if let Err(e) = autostart::refresh() {
         warn!("can't update Start at login: {e:#}");
@@ -278,6 +278,7 @@ fn icon(color: Color) -> Icon {
 
 struct Tray {
     icon: TrayIcon,
+    launch_label: &'static str,
     headline: MenuItem,
     detail: MenuItem,
     audio: CheckMenuItem,
@@ -323,13 +324,18 @@ impl Tray {
         menu.append(&driver)?;
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&quit)?;
+        #[cfg(target_os = "macos")]
+        let launch_label = autostart::launch_label();
+        #[cfg(not(target_os = "macos"))]
+        let launch_label = "Crossglide";
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("Crossglide")
+            .with_tooltip(launch_label)
             .with_icon(icon(Color::Grey))
             .build()?;
         Ok(Self {
             icon,
+            launch_label,
             headline,
             detail,
             audio,
@@ -353,7 +359,7 @@ impl Tray {
         self.detail.set_text(short(&view.detail, LINE));
         // Windows cuts tooltips at 127 characters.
         let tooltip = short(
-            &format!("Crossglide: {}. {}", view.headline, view.detail),
+            &format!("{}: {}. {}", self.launch_label, view.headline, view.detail),
             120,
         );
         let _ = self.icon.set_tooltip(Some(tooltip));

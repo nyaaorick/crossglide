@@ -1,0 +1,21 @@
+name: 构建 macOS 应用包
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: python3 packaging/macos/package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Crossglide-macos-${{ runner.arch }}
+          path: target/package-macos/*
+          if-no-files-found: error

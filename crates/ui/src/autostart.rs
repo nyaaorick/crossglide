@@ -1,6 +1,5 @@
 //! Starting the tray app at login: a `Run` registry value on Windows, a LaunchAgent on macOS.
-//! Windows starts this same executable, wherever it was built. macOS starts a copy of it in the
-//! config directory (see `platform::installed`).
+//! macOS 登录时启动安装包中的程序。源码构建使用配置目录中的调试副本。
 
 use std::path::PathBuf;
 
@@ -68,7 +67,7 @@ mod platform {
     /// it, hangs until someone answers the folder-access prompt. The config directory isn't
     /// guarded. The copy keeps the build's signature, so its Accessibility permission carries over
     /// as long as the build is signed with a certificate (scripts/sign-mac.sh).
-    fn installed() -> Result<PathBuf> {
+    fn source_copy() -> Result<PathBuf> {
         Ok(crossglide_agent::config::default_dir()?.join("crossglide"))
     }
 
@@ -87,17 +86,55 @@ mod platform {
         fs::rename(&partial, to).with_context(|| format!("can't replace {}", to.display()))
     }
 
-    /// With Start at login on, makes login start this build from now on.
+    fn bundle(exe: &Path) -> Option<&Path> {
+        let app = exe.parent()?.parent()?.parent()?;
+        (app.extension()? == "app" && exe.ends_with("Contents/MacOS/crossglide")).then_some(app)
+    }
+
+    pub fn launch_label() -> &'static str {
+        if super::exe().is_ok_and(|exe| bundle(&exe).is_some()) {
+            "Crossglide（应用包）"
+        } else {
+            "Crossglide（源码调试）"
+        }
+    }
+
+    fn login_target(exe: &Path) -> Result<PathBuf> {
+        if let Some(app) = bundle(exe) {
+            let user_apps = dirs::home_dir()
+                .context("no home directory")?
+                .join("Applications");
+            anyhow::ensure!(
+                app.parent() == Some(Path::new("/Applications"))
+                    || app.parent() == Some(&user_apps),
+                "move the app to /Applications or ~/Applications before enabling Start at login"
+            );
+            return Ok(exe.to_owned());
+        }
+        let to = source_copy()?;
+        if exe != to {
+            install(exe, &to)?;
+        }
+        Ok(to)
+    }
+
     pub fn refresh() -> Result<()> {
         if !enabled() {
             return Ok(());
         }
         let exe = super::exe()?;
-        let to = installed()?;
-        if exe != to {
-            install(&exe, &to)?;
+        if bundle(&exe).is_none() {
+            // 调试时只刷新旧版登录副本，保留安装版已登记的路径。
+            let target = std::process::Command::new("/usr/bin/plutil")
+                .args(["-extract", "ProgramArguments.0", "raw", "-n", "-o", "-"])
+                .arg(plist()?)
+                .output()?;
+            anyhow::ensure!(target.status.success(), "can't read Start at login target");
+            if target.stdout != source_copy()?.as_os_str().as_encoded_bytes() {
+                return Ok(());
+            }
         }
-        set_plist(&to)
+        set_plist(&login_target(&exe)?)
     }
 
     fn plist() -> Result<PathBuf> {
@@ -121,9 +158,7 @@ mod platform {
                 _ => Ok(()),
             };
         }
-        let to = installed()?;
-        install(&super::exe()?, &to)?;
-        set_plist(&to)
+        set_plist(&login_target(&super::exe()?)?)
     }
 
     fn set_plist(exe: &Path) -> Result<()> {
@@ -155,6 +190,21 @@ mod platform {
         }
         fs::write(&path, plist).with_context(|| format!("can't write {}", path.display()))
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn login_uses_the_installed_executable() {
+            let exe = Path::new("/Applications/Crossglide.app/Contents/MacOS/crossglide");
+            assert_eq!(login_target(exe).unwrap(), exe);
+            assert!(
+                login_target(Path::new("/tmp/Crossglide.app/Contents/MacOS/crossglide")).is_err()
+            );
+            assert!(bundle(Path::new("/src/target/debug/crossglide")).is_none());
+        }
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -174,4 +224,6 @@ mod platform {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub use platform::launch_label;
 pub use platform::{enabled, refresh, set};

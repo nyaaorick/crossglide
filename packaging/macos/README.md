@@ -1,0 +1,25 @@
+# macOS 安装与构建
+
+## 安装、配对和卸载
+
+1. 从测试作业的产物中取出同名的 ZIP 和 `.sha256`，在所在目录运行 `shasum -a 256 -c Crossglide-*.zip.sha256`。核对 JSON 中的版本和 CPU 架构。
+2. 双击 ZIP，把 `Crossglide.app` 移到 `/Applications` 或 `~/Applications`。退出已运行的源码版，再从安装目录双击打开。将指针悬停在菜单栏图标上可区分「应用包」和「源码调试」，启动日志也会记录程序路径。临时签名用于受控测试，公开下载需要 Developer ID 签名及公证。
+3. 在菜单中选 **Open config folder**。首次启动会在 `~/Library/Application Support/crossglide` 创建证书、私钥和 `agent.toml`。从 `agent.log` 读取本机指纹，在两端的 `peer_fingerprint` 填入对方指纹，然后重启应用。已有配置沿用同一目录。Mac 控制输入需要在系统设置中为安装版授权辅助功能。
+4. 勾选 **Start at login** 后，运行下方命令核对路径。输出应以安装目录的 `Crossglide.app/Contents/MacOS/crossglide` 结尾。已有源码登录项在安装版启动时迁移。再启动源码版调试时仍保留安装版登录目标。只用源码时继续按原方式运行 `just tray` 或 `scripts/tray.command`。
+5. 卸载时先取消 **Start at login**，退出菜单栏应用，再将安装的 `Crossglide.app` 移至废纸篓。配置和配对身份可保留供重装使用。若需清除配对数据，另行删除配置目录，下次须重新交换指纹。
+
+```sh
+plutil -extract ProgramArguments.0 raw -o - ~/Library/LaunchAgents/com.crossglide.tray.plist
+```
+
+## 维护者构建与公证
+
+在原生 Mac 上安装 Rust、CMake、Python 3 和 Xcode 命令行工具，运行 `python3 packaging/macos/package.py`。脚本按当前 Rust 主机目标构建锁定的 release 二进制，从 Cargo 元数据读取版本，从 Mach-O 读取架构。默认使用 ad-hoc 测试签名。用 `ditto` 归档并重新解压验证签名后，在 `target/package-macos/` 输出 ZIP、SHA-256 文件和 JSON。CI 可手动触发，也可由同仓库作业通过 `uses: ./.github/workflows/package-macos.yml` 调用，下载名为 `Crossglide-macos-${{ runner.arch }}` 的 Actions 产物。
+
+正式签名需要 Apple Developer Program 的 **Developer ID Application** 证书和私钥。先将其导入构建机解锁的钥匙串，允许 `codesign` 访问，再设置 `CROSSGLIDE_SIGN_IDENTITY` 为证书名或指纹。脚本启用 Hardened Runtime 并为证书签名请求时间戳。使用 Xcode 的 `xcrun notarytool store-credentials` 创建钥匙串配置（Apple ID、团队 ID、应用专用密码，或 App Store Connect API 密钥）。将配置名传给 `CROSSGLIDE_NOTARY_PROFILE`，脚本提交 ZIP、等待结果、装订并验证票据，再生成最终 ZIP 和校验信息。凭据由发布环境注入。可在干净 Mac 上用 `spctl --assess --type execute --verbose Crossglide.app` 核对正式包。
+
+## 随包许可与公开发布条件
+
+`Contents/Resources/LICENSE` 是 Crossglide 的 GPL-2.0-only 许可。`THIRD-PARTY.txt` 按当前目标的 Cargo 常规依赖树列出版本、许可表达式和上游地址，附带 crate 内的许可、版权与 NOTICE 文件，包括静态链接的 libopus 的 COPYING 和 ring 的 BoringSSL 声明。对未在 crate 内单独提供许可文件的依赖，另附 dasp 上游的 MIT 声明（`97c3bb9`）、objc2 上游许可说明（`8852b42`），以及 realfft 声明的 MIT 条款与作者信息。新增依赖缺失声明时构建会报错。
+
+当前锁定版本的 `ring` 声明 `Apache-2.0 AND ISC`，`cpal`、`tao` 和 `gethostname` 声明 `Apache-2.0`，`dpi` 声明 `Apache-2.0 AND MIT`。项目设计已记录 GPL-2.0-only 的兼容性阻碍。当前产物供安装验证，公开发行前由维护者解决许可兼容性、复核随包声明并安排对应源码的提供方式。
