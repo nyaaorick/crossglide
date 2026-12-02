@@ -100,12 +100,21 @@ try {
         Select-String -Path $log -Pattern "connected to .* at .*:${port}; max datagram" -Quiet
     } '安装版未与配对端完成握手'
     foreach ($enabled in @($true, $false)) {
-        python packaging/windows/toggle-login.py $tray.Id
-        if ($LASTEXITCODE) { throw '操作安装版托盘菜单失败' }
-        Wait-For {
-            if ($enabled) { (LoginCommand) -ceq "`"$exe`"" }
-            else { $null -eq (LoginCommand) }
-        } "切换 Start at login 后注册表值不符：$enabled"
+        $transition = if ($enabled) { 'enable' } else { 'disable' }
+        try {
+            python packaging/windows/toggle-login.py $tray.Id
+            if ($LASTEXITCODE) { throw "Installed tray menu failed to $transition Start at login" }
+            Wait-For {
+                if ($enabled) { (LoginCommand) -ceq "`"$exe`"" }
+                else { $null -eq (LoginCommand) }
+            } "Unexpected Run value after selecting Start at login to $transition it"
+            if ($enabled) { Write-Host "Start at login enabled. Verified Run value $(LoginCommand)" }
+            else { Write-Host 'Start at login disabled. Verified Run value absent.' }
+        } catch {
+            Write-Host "Installed PID $($tray.Id), transition $transition, Run value '$(LoginCommand)'"
+            Get-Content -LiteralPath $log -ErrorAction SilentlyContinue
+            throw
+        }
     }
 
     try {
