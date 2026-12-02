@@ -30,9 +30,9 @@ Return keyboard and pointer control to the Mac, stop any active display receiver
 python3 -I "$helper" --app "$app" apply-on-exit
 ```
 
-The command returns an error and leaves the preview staged if the executable is in use or a tray owns the configuration lock. P31 can call this entry point after the installed session has decided it is safe to exit. Recheck failures also leave the staged transaction available for inspection or cancellation.
+The command returns an error and leaves the preview staged if the executable is in use or a tray owns the configuration lock. For automatic preparation and restart from the menu bar app, [enable background updates](personal-preview.md). Recheck failures also leave the staged transaction available for inspection or cancellation.
 
-The helper rechecks the installed version and both bundle signatures, then exchanges the two directories atomically. It starts the executable at the original path with a fresh, private readiness-file path. The candidate creates that file after its event loop creates the menu bar item, runs agent startup and displays its first status. The helper also checks that the launched PID uses the installed executable and tray lock and stays alive with the lock for two more seconds. A candidate that exits early or misses the startup deadline triggers rollback. Only then does it record the new version and remove the old bundle. Pairing keys, agent settings and the Start at login target stay in their existing locations.
+The helper rechecks the installed version and both bundle signatures, then exchanges the two directories atomically. It starts the executable at the original path with a fresh, private readiness-file path. The candidate creates that file once its menu bar item is visible and the agent confirms startup. In listen mode, this requires a successful UDP bind. The peer can be offline. The helper also checks that the launched PID uses the installed executable and tray lock and stays alive with the lock for two more seconds. An early exit or a missed startup deadline triggers rollback. After a successful startup check, the helper records the new version and removes the old bundle. Pairing keys, agent settings and the Start at login target stay in their existing locations.
 
 ## Recover or cancel
 

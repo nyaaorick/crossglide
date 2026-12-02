@@ -11,6 +11,7 @@ mod driver;
 mod hint;
 #[cfg(target_os = "macos")]
 mod macos;
+mod update;
 
 use std::fs::{self, File, TryLockError};
 use std::path::Path;
@@ -436,6 +437,7 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
     use tao::event::{Event, StartCause};
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
 
+    let mut update_exit = None;
     let mut ready_since = None;
     let event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -499,7 +501,7 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
         agent.check();
         if let Some(path) = &ready_file {
             if agent.settings.is_err() || agent.exited.is_some() {
-                *control_flow = ControlFlow::Exit;
+                *control_flow = ControlFlow::ExitWithCode(1);
                 return;
             }
             if agent.status().started {
@@ -507,7 +509,7 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
                 {
                     if let Err(e) = File::create_new(path) {
                         error!("cannot report preview startup: {e}");
-                        *control_flow = ControlFlow::Exit;
+                        *control_flow = ControlFlow::ExitWithCode(1);
                         return;
                     }
                     ready_file = None;
@@ -518,6 +520,16 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
         }
         if let Some(tray) = &mut tray {
             tray.show(view(&agent));
+            if ready_file.is_none()
+                && update_exit
+                    .get_or_insert_with(update::start)
+                    .try_recv()
+                    .is_ok()
+            {
+                info!("quitting to apply the staged personal preview");
+                agent.stop();
+                *control_flow = ControlFlow::Exit;
+            }
         }
     })
 }

@@ -16,7 +16,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from native import UPGRADE_CODE
-from preview_source import verified_source, version_tuple
+from preview_source import newest_version, verified_source, version_tuple
 
 TARGET = "x86_64-pc-windows-msvc"
 EMPTY = "uninstalled"
@@ -103,18 +103,31 @@ class Preview:
     def prepare(self, requested):
         with self.locked() as state:
             self.check_current(state)
-            newer = msi_version(requested)
-            if state["current"] and newer <= msi_version(version(state["current"])):
-                raise ValueError("Prepare requires a newer version")
-            with self.verify(requested) as source:
-                if (source.target != TARGET or source.version != requested
-                        or not re.fullmatch("[0-9a-f]{40}", source.commit)):
-                    raise ValueError("Expected verified Windows x64 source for the requested version")
-                staged = self.stage(source)
-                self.check_current(state)
-                state["staged"] = staged
-                self.save(state)
-                self.prune(state)
+            self.prepare_locked(state, requested)
+
+    def check(self):
+        with self.locked() as state:
+            self.check_current(state)
+            if not state["staged"]:
+                requested = newest_version(version(state["current"]))
+                if requested is None:
+                    return 0
+                self.prepare_locked(state, requested)
+            return 10
+
+    def prepare_locked(self, state, requested):
+        newer = msi_version(requested)
+        if state["current"] and newer <= msi_version(version(state["current"])):
+            raise ValueError("Prepare requires a newer version")
+        with self.verify(requested) as source:
+            if (source.target != TARGET or source.version != requested
+                    or not re.fullmatch("[0-9a-f]{40}", source.commit)):
+                raise ValueError("Expected verified Windows x64 source for the requested version")
+            staged = self.stage(source)
+            self.check_current(state)
+            state["staged"] = staged
+            self.save(state)
+            self.prune(state)
 
     def stage(self, source):
         manifest = self.build(source).resolve()
@@ -152,7 +165,7 @@ class Preview:
     def rollback(self):
         self.change("previous")
 
-    def change(self, slot):
+    def change(self, slot, *, from_tray=False):
         with self.locked() as state:
             self.check_current(state)
             candidate = state[slot]
@@ -164,6 +177,10 @@ class Preview:
             for record in (candidate, old):
                 if record:
                     self.artifact(record)
+            if from_tray:
+                print("ready", flush=True)
+                if sys.stdin.readline() != "apply\n":
+                    return
             self.native.wait_for_exit()
             self.check_current(state)
             state["pending"] = dict(candidate=candidate, login=self.native.read_login())
@@ -173,7 +190,8 @@ class Preview:
                 atomic_write(self.marker, (version(candidate) + "\n").encode())
                 committed = dict(current=candidate, previous=old, pending=None, staged=None)
                 self.save(committed)
-            except Exception:
+            except Exception as error:
+                print(f"Preview activation failed, attempting recovery: {error}", file=sys.stderr, flush=True)
                 self.restore(state)
                 raise
             self.prune(committed)
@@ -222,6 +240,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("prepare").add_argument("version")
+    commands.add_parser("check")
+    commands.add_parser("apply-from-tray").add_argument("tray_pid", type=int)
     for name in ("apply-on-exit", "recover", "rollback"):
         commands.add_parser(name)
     args = parser.parse_args()
@@ -230,6 +250,10 @@ def main():
         if args.command == "prepare":
             preview.prepare(args.version)
             print(f"Prepared Windows preview {args.version}")
+        elif args.command == "check":
+            return preview.check()
+        elif args.command == "apply-from-tray":
+            preview.change("staged", from_tray=True)
         else:
             print("Waiting for any running installed Crossglide process to exit.", flush=True)
             if args.command == "apply-on-exit":
@@ -244,4 +268,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

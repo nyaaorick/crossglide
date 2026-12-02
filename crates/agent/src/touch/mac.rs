@@ -12,7 +12,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::{HINT, Hint, InputOwner, OWNER, OwnerTarget, Session, TouchSettings};
+use super::{
+    ACTIVITY, HINT, HandoffPermit, Hint, InputOwner, OWNER, OwnerTarget, Session, TouchSettings,
+};
 use crate::control::{Handled, Reply, Reserved};
 use crate::proto::{Request, Response};
 
@@ -396,6 +398,7 @@ struct Handoff<'a> {
     capture: &'a dyn Capture,
     session: &'a Session,
     active: bool,
+    permit: Option<HandoffPermit<'static>>,
     // 在 TouchEnter 前预留释放消息的位置，队列满时取消任务也可以通知对端。
     leave: Option<Reserved>,
     pending: Option<Pending>,
@@ -424,6 +427,7 @@ impl Handoff<'_> {
         if let Some(leave) = self.leave.take() {
             leave.send(Request::TouchLeave);
         }
+        self.permit.take();
     }
 
     fn enter(
@@ -482,12 +486,15 @@ impl Handoff<'_> {
         };
         let returns = settings.edges.iter().map(|e| e.opposite()).collect();
         let leave = self.session.control.reserve()?;
+        let permit = HandoffPermit::acquire(&ACTIVITY)
+            .ok_or_else(|| anyhow::anyhow!("input is busy or the tray is exiting"))?;
         let answer = self.session.control.reserve()?.send(Request::TouchEnter {
             entry,
             returns,
             round,
         });
         self.leave = Some(leave);
+        self.permit = Some(permit);
         Ok(Pending {
             round,
             answer,
@@ -564,6 +571,7 @@ async fn run(
         capture,
         session,
         active: false,
+        permit: None,
         leave: None,
         pending: None,
     };
@@ -1450,6 +1458,8 @@ mod tests {
 
             let request = tokio::spawn(request_owner(OwnerTarget::Windows));
             let late = first.enter().await;
+            assert!(!crate::touch::update_idle());
+            assert!(!crate::touch::with_idle_update_exit(|| panic!("pending")).unwrap());
             assert!(request.await.unwrap().is_err());
             first.leave().await;
             late.send(Response::Ok).unwrap();
@@ -1484,6 +1494,7 @@ mod tests {
             wait_owner(&mut owner, windows).await;
             hint.wait_for(|value| *value == top).await.unwrap();
             request_owner(OwnerTarget::Windows).await.unwrap();
+            assert!(!crate::touch::with_idle_update_exit(|| panic!("handed off")).unwrap());
             assert!(!owner.has_changed().unwrap());
             first.tap.send(TapEvent::Hotkey).unwrap();
             first.leave().await;

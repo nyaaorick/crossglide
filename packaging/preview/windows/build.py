@@ -1,6 +1,7 @@
 """Build a Windows MSI inside the lifetime of an owner-approved checkout."""
 
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -10,6 +11,8 @@ def build(source):
     if source.target != "x86_64-pc-windows-msvc":
         raise ValueError("The Windows packager requires an approved Windows x64 source")
     env = os.environ.copy()
+    # The installed helper serializes access. CI supplies its warmed release cache.
+    env.setdefault("CARGO_TARGET_DIR", str(Path(__file__).resolve().parent / "cargo-target"))
     thumbprint = env.get("CROSSGLIDE_PREVIEW_SIGN_THUMBPRINT", "")
     if not re.fullmatch("[a-fA-F0-9]{40}", thumbprint):
         raise ValueError("Set CROSSGLIDE_PREVIEW_SIGN_THUMBPRINT to the personal certificate thumbprint")

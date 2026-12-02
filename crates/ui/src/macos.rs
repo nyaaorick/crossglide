@@ -17,7 +17,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tokio::sync::mpsc;
 use tray_icon::menu::MenuEvent;
 
-use super::{Agent, REFRESH, Tray, View, hint::HintWindow, view};
+use super::{Agent, REFRESH, Tray, View, hint::HintWindow, update, view};
 
 struct ConnectionPanel(View);
 
@@ -143,6 +143,7 @@ struct MacTray {
     agent: Agent,
     tray: Tray,
     dir: PathBuf,
+    ready_file: Option<PathBuf>,
     hint: HintWindow,
     panel: Option<WindowHandle<ConnectionPanel>>,
 }
@@ -153,11 +154,25 @@ impl MacTray {
     fn refresh(&mut self, cx: &mut App) {
         self.agent.check();
         let status = view(&self.agent);
-        if self.tray.shown.as_ref() == Some(&status) {
-            return;
+        if self.tray.shown.as_ref() != Some(&status) {
+            refresh_panel(&mut self.panel, &status, cx);
+            self.tray.show(status);
         }
-        refresh_panel(&mut self.panel, &status, cx);
-        self.tray.show(status);
+
+        if let Some(path) = &self.ready_file {
+            if self.agent.settings.is_err() || self.agent.exited.is_some() {
+                tracing::error!("the preview agent failed to start");
+                std::process::exit(1);
+            }
+            if self.agent.status().started {
+                if let Err(error) = std::fs::File::create_new(path) {
+                    tracing::error!("could not acknowledge preview startup: {error}");
+                    self.agent.stop();
+                    std::process::exit(1);
+                }
+                self.ready_file = None;
+            }
+        }
     }
 
     fn open_panel(&mut self, cx: &mut App) {
@@ -216,17 +231,11 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
             agent,
             tray,
             dir,
+            ready_file: std::env::var_os("CROSSGLIDE_PREVIEW_READY").map(PathBuf::from),
             hint: HintWindow::default(),
             panel: None,
         };
         state.refresh(cx);
-        // The first status is visible and a configured agent has started.
-        if state.agent.exited.is_none()
-            && let Some(path) = std::env::var_os("CROSSGLIDE_PREVIEW_READY")
-            && let Err(error) = std::fs::File::create_new(path)
-        {
-            tracing::warn!("could not acknowledge preview startup: {error}");
-        }
         cx.set_global(state);
         cx.on_app_quit(|cx| {
             tracing::info!("quitting");
@@ -249,9 +258,15 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
             }
         })
         .detach();
-        cx.spawn(async |cx| {
+        let update_exit = update::start();
+        cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(REFRESH).await;
+                if update_exit.try_recv().is_ok() {
+                    tracing::info!("quitting to apply the staged personal preview");
+                    let _ = cx.update(|cx| cx.quit());
+                    break;
+                }
                 if cx.update_global::<MacTray, _>(MacTray::refresh).is_err() {
                     break;
                 }
