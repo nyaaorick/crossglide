@@ -1,6 +1,6 @@
 //! The side channel's QUIC connection. The Mac listens and the PC connects; the PC reconnects
-//! with backoff when either side restarts or the network drops, finding the Mac on the local
-//! network again each time, so a new IP address for the Mac doesn't strand it.
+//! with backoff when either side restarts or the network drops, resolving the configured server
+//! or discovering the Mac on the LAN again on each attempt.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -29,8 +29,7 @@ use crate::touch::{self, TouchSettings};
 pub enum Mode {
     /// Accept connections on this address (the Mac).
     Listen(SocketAddr),
-    /// Connect to the Mac on this port (the PC): wherever it answers on the local network, or
-    /// else at `server`.
+    /// Connect to the configured server, or discover the paired Mac when no server is set.
     Connect { server: Option<String>, port: u16 },
 }
 
@@ -87,7 +86,7 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// answer also waits `tls::IDLE_TIMEOUT` before it fails.
 const BACKOFF_MIN: Duration = Duration::from_millis(500);
 const BACKOFF_MAX: Duration = Duration::from_secs(10);
-/// How long each attempt looks for the Mac on the local network before falling back to `server`.
+/// How long each discovery attempt looks for the Mac on the local network.
 const DISCOVER_WAIT: Duration = Duration::from_secs(1);
 /// How long a stopping agent waits for its close to reach the peer.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
@@ -260,9 +259,11 @@ async fn dial(
     config: &ClientConfig,
     ctx: &Ctx,
 ) -> Result<(Endpoint, Connection), String> {
-    let addr = locate(server, port, ctx.peer)
+    let discovery = discover::find(discover::port(port), ctx.peer, DISCOVER_WAIT);
+    let addr = locate(server, port, discovery)
         .await
         .map_err(|e| format!("{e:#}"))?;
+    // A wildcard bind lets the OS choose the source interface for this destination.
     let local = if addr.is_ipv4() {
         SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
     } else {
@@ -277,30 +278,29 @@ async fn dial(
     Ok((endpoint, conn))
 }
 
-/// Where the Mac is: wherever the machine with its fingerprint answers on the local network, or
-/// else `server` from agent.toml, looked up again each time.
-async fn locate(server: Option<&str>, port: u16, peer: Fingerprint) -> Result<SocketAddr> {
-    match discover::find(discover::port(port), peer, DISCOVER_WAIT).await {
-        Ok(Some(addr)) => {
-            debug!("found the Mac at {addr}");
-            return Ok(addr);
-        }
-        Ok(None) => {}
-        Err(e) => debug!("can't look for the Mac on the local network: {e:#}"),
+/// Resolve an explicit server on each attempt. Only poll LAN discovery in automatic mode.
+async fn locate(
+    server: Option<&str>,
+    port: u16,
+    discovery: impl Future<Output = Result<Option<SocketAddr>>>,
+) -> Result<SocketAddr> {
+    if let Some(host) = server {
+        return tokio::net::lookup_host((host, port))
+            .await
+            .with_context(|| format!("can't resolve configured server {host}"))?
+            .next()
+            .with_context(|| format!("{host} has no address"));
     }
-    let Some(host) = server else {
-        bail!(
+    match discovery.await? {
+        Some(addr) => {
+            debug!("found the Mac at {addr}");
+            Ok(addr)
+        }
+        None => bail!(
             "the Mac didn't answer on the local network: is crossglide running there, on the \
              same network? (If it's on another network, set `server` to its address.)"
-        );
-    };
-    tokio::net::lookup_host((host, port))
-        .await
-        .with_context(|| {
-            format!("the Mac didn't answer on the local network, and can't resolve {host}")
-        })?
-        .next()
-        .with_context(|| format!("{host} has no address"))
+        ),
+    }
 }
 
 /// Closes every connection on `endpoint`, telling peers the agent is stopping, and gives that a
@@ -722,6 +722,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn explicit_server_bypasses_discovery_and_empty_server_uses_its_reply() {
+        let tailnet = SocketAddr::from(([100, 80, 70, 60], 5000));
+        let selected = locate(Some("100.80.70.60"), tailnet.port(), async {
+            panic!("an explicit server must bypass LAN discovery")
+        })
+        .await
+        .unwrap();
+        assert_eq!(selected, tailnet);
+
+        let lan = SocketAddr::from(([192, 168, 1, 20], 5001));
+        assert_eq!(
+            locate(None, 5000, async { Ok(Some(lan)) }).await.unwrap(),
+            lan
+        );
+    }
+
+    #[tokio::test]
     async fn startup_readiness_requires_initialized_agent_but_allows_offline_peer() {
         let [mac, pc] = identities();
         let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -863,7 +880,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_pc_reconnects_when_the_mac_restarts() {
+    async fn the_pc_reconnects_to_the_configured_server_when_the_mac_restarts() {
         let [mac, pc] = identities();
         let port = free_port();
         let m = Agent::start(listen(port), &mac, &pc);
@@ -876,8 +893,19 @@ mod tests {
             .await;
         wait_until_free(port).await;
         let m = Agent::start(listen(port), &mac, &pc);
-        p.wait_for("the second connection", |s| s.peer.is_some())
-            .await;
+        let reconnected = p
+            .wait_for("the second connection", |s| s.peer.is_some())
+            .await
+            .peer
+            .unwrap();
+        assert_eq!(
+            reconnected.conn.remote_address(),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+        );
+        assert_eq!(
+            tls::peer_fingerprint(&reconnected.conn),
+            Some(mac.fingerprint)
+        );
 
         p.stop().await;
         m.stop().await;
