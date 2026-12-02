@@ -1,5 +1,5 @@
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
 import tempfile
@@ -45,13 +45,15 @@ class PreviewTest(unittest.TestCase):
         for crate, locked_version in [("ui", lock or version), ("agent", agent_lock or version)]:
             directory = self.repo / "crates" / crate
             directory.mkdir(parents=True, exist_ok=True)
+            (directory / "src").mkdir(exist_ok=True)
+            (directory / "src/lib.rs").touch()
             (directory / "Cargo.toml").write_text(
                 f'[package]\nname="crossglide-{crate}"\nversion.workspace=true\n')
             packages.append(f'[[package]]\nname="crossglide-{crate}"\nversion="{locked_version}"\n')
         (self.repo / "Cargo.toml").write_text(
             f'[workspace]\nmembers=["crates/*"]\n[workspace.package]\nversion="{workspace or version}"\n')
         (self.repo / "Cargo.lock").write_text("".join(packages))
-        self.git("add", "Cargo.toml", "Cargo.lock", "crates/ui/Cargo.toml", "crates/agent/Cargo.toml")
+        self.git("add", "Cargo.toml", "Cargo.lock", "crates/ui", "crates/agent")
         self.git("commit", "-qm", version)
         self.tag(version, **tag_options)
         return self.git("rev-parse", "HEAD")
@@ -88,6 +90,52 @@ class PreviewTest(unittest.TestCase):
     def test_stale_agent_lock_version(self):
         self.release("0.1.0", agent_lock="0.1.1")
         self.rejected("0.1.0")
+
+    def test_implicit_workspace_member(self):
+        self.release("0.1.0")
+        support = self.repo / "support"
+        (support / "src").mkdir(parents=True)
+        (support / "src/lib.rs").touch()
+        with (self.repo / "crates/ui/Cargo.toml").open("a") as manifest:
+            manifest.write('[dependencies]\nsupport = { path = "../../support" }\n')
+        for version, support_version in [("0.1.1", '"0.1.2"'), ("0.1.2", "{workspace=true}")]:
+            with self.subTest(version=version):
+                (support / "Cargo.toml").write_text(
+                    f'[package]\nname="support"\nversion={support_version}\n')
+                root_manifest = self.repo / "Cargo.toml"
+                root_manifest.write_text(
+                    f'[workspace]\nmembers=["crates/*"]\n[workspace.package]\nversion="{version}"\n')
+                subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=self.repo, check=True)
+                self.git("add", "Cargo.toml", "Cargo.lock", "crates/ui/Cargo.toml", "support")
+                self.git("commit", "-qm", version)
+                self.tag(version)
+                if version == "0.1.1":
+                    self.rejected(version)
+                else:
+                    self.prepare(version)
+
+    def test_case_distinct_signed_names(self):
+        self.git("config", "core.ignorecase", "false")
+        blob = self.git("hash-object", "-w", str(self.state))
+        for name in ["Notes.txt", "notes.txt"]:
+            self.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+        self.release("0.1.0")
+        names = self.git("ls-tree", "--name-only", "HEAD").splitlines()
+        self.assertIn("Notes.txt", names)
+        self.assertIn("notes.txt", names)
+        if (self.repo / "CARGO.TOML").exists():
+            # Exercise Windows path comparison on the case-insensitive Mac volume too.
+            class WindowsComparisonPath(type(self.repo)):
+                def __eq__(self, other):
+                    return PureWindowsPath(self) == PureWindowsPath(other)
+
+                def __hash__(self):
+                    return hash(PureWindowsPath(self))
+
+            with patch.object(preview, "Path", WindowsComparisonPath):
+                self.rejected("0.1.0")
+        else:
+            self.prepare("0.1.0")
 
     def test_upgrade(self):
         first = self.release("0.1.9")

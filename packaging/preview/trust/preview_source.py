@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -83,23 +84,27 @@ def approved_commit(db, tag, version, target, signers):
 def check_tree(db, checkout, commit):
     expected = {}
     directories = set()
-    for entry in git(db, "ls-tree", "-rz", commit).split(b"\0"):
+    for entry in git(db, "ls-tree", "-rtz", commit).split(b"\0"):
         if entry:
             header, name = entry.split(b"\t", 1)
             mode, kind, oid = header.split()
+            if kind == b"tree":
+                directories.add(name)
+                continue
             if kind != b"blob" or mode not in (b"100644", b"100755"):
                 raise Rejected("Preview sources must contain ordinary files")
-            path = checkout / os.fsdecode(name)
-            expected[path] = (mode, oid.decode("ascii"))
-            directories.update(path.parents)
+            expected[name] = (mode, oid.decode("ascii"))
 
     for path in checkout.rglob("*"):
+        # Git names are case-sensitive even when the host's Path objects are not.
+        name = os.fsencode(path.relative_to(checkout).as_posix())
         info = path.lstat()
-        if stat.S_ISDIR(info.st_mode) and path in directories and not path.is_symlink():
+        if stat.S_ISDIR(info.st_mode) and name in directories and not path.is_symlink():
+            directories.remove(name)
             continue
-        if path not in expected or not stat.S_ISREG(info.st_mode):
+        if name not in expected or not stat.S_ISREG(info.st_mode):
             raise Rejected(f"Unexpected checkout entry: {path}")
-        mode, oid = expected.pop(path)
+        mode, oid = expected.pop(name)
         if os.name != "nt" and bool(info.st_mode & stat.S_IXUSR) != (mode == b"100755"):
             raise Rejected(f"Executable bit changed: {path}")
         digest = hashlib.sha1(f"blob {info.st_size}\0".encode())
@@ -108,8 +113,8 @@ def check_tree(db, checkout, commit):
                 digest.update(chunk)
         if digest.hexdigest() != oid:
             raise Rejected(f"Checkout bytes differ from signed source: {path}")
-    if expected:
-        raise Rejected("Checkout is missing signed files")
+    if expected or directories:
+        raise Rejected("Checkout is missing signed entries")
 
 
 def check_version(checkout, version):
@@ -126,19 +131,26 @@ def check_version(checkout, version):
         if "source" not in package:
             local_versions.setdefault(package["name"], []).append(package["version"])
 
-    members = set()
-    for pattern in workspace["members"]:
-        if Path(pattern).anchor or ".." in Path(pattern).parts:
+    # Start outside the checkout so Cargo does not load candidate .cargo config
+    # or rustup toolchain overrides. Metadata reads manifests without building.
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1",
+         "--manifest-path", str(checkout / "Cargo.toml")], cwd=checkout.parent))
+    packages = {package["id"]: package for package in metadata["packages"]}
+    ui_found = False
+    for member in metadata["workspace_members"]:
+        package = packages[member]
+        manifest = Path(package["manifest_path"]).resolve()
+        if not manifest.is_relative_to(checkout.resolve()):
             raise Rejected("Workspace members must be inside the signed checkout")
-        members.update(checkout.glob(pattern))
-    ui = checkout / "crates/ui"
-    if ui not in members or read(ui / "Cargo.toml")["package"]["name"] != "crossglide-ui":
-        raise Rejected("Expected the Crossglide UI workspace member")
-    for member in members:
-        package = read(member / "Cargo.toml")["package"]
         name = package["name"]
-        if package["version"] != {"workspace": True} or local_versions.get(name) != [version]:
+        if manifest == (checkout / "crates/ui/Cargo.toml").resolve() and name == "crossglide-ui":
+            ui_found = True
+        if (package["version"] != version or local_versions.get(name) != [version]
+                or read(manifest)["package"]["version"] != {"workspace": True}):
             raise Rejected(f"Workspace member {name} must inherit and lock version {version}")
+    if not ui_found:
+        raise Rejected("Expected the Crossglide UI workspace member")
 
 
 @contextmanager
