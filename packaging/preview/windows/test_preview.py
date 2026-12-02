@@ -54,6 +54,8 @@ class Desktop:
             raise AssertionError("WiX rejects a downgrade while the newer product is registered")
         self.events.append(("install", version))
         self.exe.write_text(version)
+        if self.login:
+            self.login = f'"{self.exe}"'
         if version == self.interrupt_install:
             raise PowerLoss()
 
@@ -144,6 +146,23 @@ class PreviewTest(unittest.TestCase):
         self.assertIsNone(self.native.login)
         self.native.login = f'"{self.native.exe}"'
         self.native.events.clear()
+
+    def test_first_install_migrates_enabled_source_login(self):
+        self.native.login = f'"{self.home / "source build" / "crossglide.exe"}"'
+        self.preview.prepare("0.1.9")
+        self.preview.apply_on_exit()
+        self.assert_installed("0.1.9")
+        self.assertEqual(self.native.login, f'"{self.native.exe}"')
+
+    def test_failed_first_start_restores_enabled_source_login(self):
+        source_login = f'"{self.home / "source build" / "crossglide.exe"}"'
+        self.native.login = source_login
+        self.native.fail_start = "0.1.9"
+        self.preview.prepare("0.1.9")
+        with self.assertRaisesRegex(RuntimeError, "Tray exited during startup"):
+            self.preview.apply_on_exit()
+        self.assert_installed("uninstalled")
+        self.assertEqual(self.native.login, source_login)
 
     def test_stage_while_running_and_apply_after_exit(self):
         self.baseline()

@@ -92,8 +92,9 @@ def exercise(directory):
     preserved = {path: digest(path) for path in files}
     run_key = r"Software\Microsoft\Windows\CurrentVersion\Run"
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key, 0, winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, "Crossglide", 0, winreg.REG_SZ, f'"{exe}"')
-    login = native.read_login()
+        source_exe = repo / "target" / "release" / "crossglide.exe"
+        winreg.SetValueEx(key, "Crossglide", 0, winreg.REG_SZ, f'"{source_exe}"')
+    login = {"text": f'"{exe}"', "type": winreg.REG_SZ}
 
     def verify_version(version):
         assert native.installed_version() == version_file.read_text("ascii").strip() == version

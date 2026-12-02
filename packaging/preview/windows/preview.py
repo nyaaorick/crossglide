@@ -187,10 +187,13 @@ class Preview:
             if actual != EMPTY and (not desired or msi_version(actual) > msi_version(version(desired))):
                 self.native.uninstall(self.artifact(other))
             if desired:
+                # Uninstall can clear Run. Let WiX migrate the saved preference.
+                self.native.restore_login(login)
                 self.native.install(path)
         if self.native.installed_version() != version(desired):
             raise RuntimeError("MSI registration differs from the requested installation")
-        self.native.restore_login(login)
+        if not desired or actual == version(desired) or login is None:
+            self.native.restore_login(login)
         if desired:
             self.native.start()
 
