@@ -68,7 +68,11 @@ unsafe extern "C" {
     fn MTDeviceCreateList() -> *const c_void;
     fn MTDeviceIsBuiltIn(device: MtDevice) -> bool;
     fn MTRegisterContactFrameCallback(device: MtDevice, callback: MtCallback);
+    fn MTUnregisterContactFrameCallback(device: MtDevice, callback: MtCallback);
     fn MTDeviceStart(device: MtDevice, mode: c_int);
+    fn MTDeviceStop(device: MtDevice);
+    fn MTDeviceIsRunning(device: MtDevice) -> bool;
+    fn MTDeviceIsAlive(device: MtDevice) -> bool;
 }
 
 /// Receives each frame's contacts and its time in 100 µs, on the framework's thread.
@@ -112,45 +116,76 @@ extern "C" fn on_frame(
     0
 }
 
-/// Starts reporting the built-in trackpad's contacts to `sink` (on the framework's own thread)
-/// for as long as the process runs. Only one capture runs; a second call fails.
-pub fn start_capture(sink: impl FnMut(Vec<Contact>, u32) + Send + 'static) -> Result<(), String> {
+/// 正在采集的设备。设备列表持有设备引用，直到回调注销为止。
+pub struct Capture {
+    list: *const c_void,
+    device: MtDevice,
+}
+
+// SAFETY: 列表只用于持有设备引用。共享调用只查询设备状态，注销和释放独占 Capture。
+unsafe impl Send for Capture {}
+unsafe impl Sync for Capture {}
+
+impl Capture {
+    /// 没有手指按下时也能检查采集是否存活。
+    pub fn is_running(&self) -> bool {
+        // SAFETY: self.list 在整个查询期间持有 self.device。
+        unsafe { MTDeviceIsAlive(self.device) && MTDeviceIsRunning(self.device) }
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        // SAFETY: 回调和设备与启动时一致。停止时不持有回调也需要的互斥锁。
+        unsafe {
+            MTUnregisterContactFrameCallback(self.device, on_frame);
+            MTDeviceStop(self.device);
+            CFRelease(self.list);
+        }
+        *CAPTURE.lock().expect("trackpad capture lock poisoned") = None;
+    }
+}
+
+/// 在框架线程上将触点交给 `sink`，直到句柄被释放。同一时间只能启动一次采集。
+pub fn start_capture(
+    sink: impl FnMut(Vec<Contact>, u32) + Send + 'static,
+) -> Result<Capture, String> {
     let mut state = CAPTURE.lock().map_err(|_| "the trackpad capture crashed")?;
     if state.is_some() {
         return Err("the trackpad capture is already running".into());
     }
-    // SAFETY: plain calls into the framework; the list is never released, so neither are the
-    // devices in it.
+    // SAFETY: 列表持有设备引用，成功后交给 Capture。
+    let list = unsafe { MTDeviceCreateList() };
+    if list.is_null() {
+        return Err("this Mac has no trackpad".into());
+    }
     let device = unsafe {
-        let list = MTDeviceCreateList();
-        let count = if list.is_null() {
-            0
-        } else {
-            CFArrayGetCount(list)
-        };
-        let devices: Vec<MtDevice> = (0..count)
-            .map(|i| CFArrayGetValueAtIndex(list, i) as MtDevice)
-            .collect();
+        let mut devices =
+            (0..CFArrayGetCount(list)).map(|i| CFArrayGetValueAtIndex(list, i) as MtDevice);
         devices
-            .iter()
-            .copied()
+            .clone()
             .find(|&d| MTDeviceIsBuiltIn(d))
-            .or(devices.first().copied())
+            .or_else(|| devices.next())
     };
     let Some(device) = device else {
+        unsafe { CFRelease(list) };
         return Err("this Mac has no trackpad".into());
     };
+    let capture = Capture { list, device };
     *state = Some(CaptureState {
         tracker: Tracker::default(),
         sink: Box::new(sink),
     });
     drop(state);
-    // SAFETY: `device` came from the framework's list, which is never released.
+    // SAFETY: capture 持有设备引用，在释放时注销回调。
     unsafe {
         MTRegisterContactFrameCallback(device, on_frame);
         MTDeviceStart(device, 0);
     }
-    Ok(())
+    if !capture.is_running() {
+        return Err("the trackpad capture did not start".into());
+    }
+    Ok(capture)
 }
 
 // --- Quartz --------------------------------------------------------------------------------
@@ -177,6 +212,7 @@ type TapCallback = extern "C" fn(*mut c_void, u32, CgEvent, *mut c_void) -> CgEv
 unsafe extern "C" {
     fn CFArrayGetCount(array: *const c_void) -> isize;
     fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
+    fn CFMachPortInvalidate(port: CfMachPort);
     fn CFMachPortCreateRunLoopSource(
         allocator: *const c_void,
         port: CfMachPort,
@@ -211,6 +247,7 @@ unsafe extern "C" {
         user_info: *mut c_void,
     ) -> CfMachPort;
     fn CGEventTapEnable(tap: CfMachPort, enable: bool);
+    fn CGEventTapIsEnabled(tap: CfMachPort) -> bool;
     fn CGEventCreate(source: *const c_void) -> CgEvent;
     fn CGEventGetLocation(event: CgEvent) -> CgPoint;
     fn CGEventGetFlags(event: CgEvent) -> u64;
@@ -344,6 +381,8 @@ pub fn place_pointer(edge: Edge, along: f64) {
 /// What the tap reports, on its own thread.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TapEvent {
+    /// 系统停用了事件监听，或监听线程退出。当前接管必须结束。
+    CaptureLost,
     /// The hotkey was pressed.
     Hotkey,
     /// While the Mac has control: the pointer was pushed through `edge` of `display`, `along`
@@ -367,6 +406,24 @@ pub struct Shared {
     /// An edge push was reported and the agent hasn't dealt with it yet; set by the tap,
     /// cleared by the agent.
     pub switching: AtomicBool,
+    port: Mutex<Option<TapPort>>,
+}
+
+#[derive(Debug)]
+struct TapPort(CfMachPort);
+
+// SAFETY: Quartz 允许跨线程查询事件监听端口。Shared 的锁保护查询期间的引用。
+unsafe impl Send for TapPort {}
+
+impl Shared {
+    /// Quartz 当前是否还允许这个事件监听器接收输入。
+    pub fn tap_enabled(&self) -> bool {
+        self.port
+            .lock()
+            .expect("event tap lock poisoned")
+            .as_ref()
+            .is_some_and(|port| unsafe { CGEventTapIsEnabled(port.0) })
+    }
 }
 
 struct Tap {
@@ -418,6 +475,8 @@ impl Tap {
         // SAFETY (every Quartz call below): `event` is this callback's live event.
         match kind {
             event::TAP_DISABLED_BY_TIMEOUT | event::TAP_DISABLED_BY_USER_INPUT => {
+                self.hotkey_down = false;
+                (self.events)(TapEvent::CaptureLost);
                 unsafe { CGEventTapEnable(self.port, true) };
                 return true;
             }
@@ -509,7 +568,7 @@ extern "C" fn on_event(
     event: CgEvent,
     user_info: *mut c_void,
 ) -> CgEvent {
-    // SAFETY: `user_info` is the leaked `Tap`, only ever used on the tap's run loop thread.
+    // SAFETY: `user_info` 指向这个监听线程独占的 Box<Tap>。
     let tap = unsafe { &mut *(user_info as *mut Tap) };
     if tap.handle(kind, event) {
         event
@@ -541,8 +600,7 @@ pub fn start_tap(
                 displays: Vec::new(),
                 displays_read: None,
             }));
-            // SAFETY: the tap state is leaked for the life of the thread (the process); the
-            // callback only runs on this thread's run loop.
+            // SAFETY: 回调只在当前线程执行。退出事件循环、等待端口查询结束后再释放资源。
             unsafe {
                 let port = CGEventTapCreate(
                     SESSION_TAP,
@@ -562,10 +620,24 @@ pub fn start_tap(
                 }
                 (*tap).port = port;
                 let source = CFMachPortCreateRunLoopSource(ptr::null(), port, 0);
+                if source.is_null() {
+                    CFRelease(port);
+                    drop(Box::from_raw(tap));
+                    let _ = started.send(Err("can't create the input tap run loop source".into()));
+                    return;
+                }
                 CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
                 CGEventTapEnable(port, true);
+                let shared = Arc::clone(&(*tap).shared);
+                *shared.port.lock().expect("event tap lock poisoned") = Some(TapPort(port));
                 let _ = started.send(Ok(()));
                 CFRunLoopRun();
+                *shared.port.lock().expect("event tap lock poisoned") = None;
+                ((*tap).events)(TapEvent::CaptureLost);
+                CFMachPortInvalidate(port);
+                CFRelease(source);
+                CFRelease(port);
+                drop(Box::from_raw(tap));
             }
         })
         .map_err(|e| format!("can't start the input tap: {e}"))?;
