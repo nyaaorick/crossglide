@@ -11,32 +11,46 @@ GUIDE = "docs/CONTRIBUTING.md"
 GATE = "python3 scripts/local-ci.py --base origin/main"
 
 
-def read_markdown(path):
-    """Exclude HTML comments from the published fields we inspect."""
-    source = Path(path).read_text(encoding="utf-8")
-    return re.sub(r"<!--.*?(?:-->|\Z)", "", source, flags=re.DOTALL)
-
-
-def sections(markdown):
-    """Pair each heading with the instructions immediately beneath it."""
-    title = None
-    body = []
+def read_markdown(path, *, include_examples=False):
+    """Return (line, is_example) pairs for prose and fenced example contents."""
     fence = ""
-    for line in markdown.splitlines():
+    in_comment = False
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
         if fence:
             if marker and marker[1].startswith(fence) and not marker[2].strip(" \t"):
                 fence = ""
-        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            elif include_examples:
+                yield line, True
+            continue
+
+        if not in_comment and marker and (marker[1][0] == "~" or "`" not in marker[2]):
             fence = marker[1]
-        else:
-            heading = re.fullmatch(r"#{1,6} +(.+?) *", line)
-            if heading:
-                if title is not None:
-                    yield title, "\n".join(body)
-                title = heading[1]
-                body = []
-                continue
+            continue
+
+        visible = ""
+        while line:
+            delimiter = "-->" if in_comment else "<!--"
+            prefix, found, line = line.partition(delimiter)
+            if not in_comment:
+                visible += prefix
+            if found:
+                in_comment = not in_comment
+        yield visible, False
+
+
+def sections(lines):
+    """Pair each published heading with the instructions immediately beneath it."""
+    title = None
+    body = []
+    for line, is_example in lines:
+        heading = re.fullmatch(r"#{1,6} +(.+?) *", line)
+        if heading and not is_example:
+            if title is not None:
+                yield title, "\n".join(body)
+            title = heading[1]
+            body = []
+            continue
         body.append(line)
     if title is not None:
         yield title, "\n".join(body)
@@ -57,8 +71,8 @@ def check():
         yield f"Cargo.toml: workspace.package.license: {error}"
         return
 
-    readme = read_markdown("README.md")
-    badges = BADGE.findall(readme)
+    readme = list(read_markdown("README.md"))
+    badges = [badge for line, _ in readme for badge in BADGE.findall(line)]
     licenses = [badge for badge in badges if badge[0].startswith("License:")]
     if len(licenses) != 1:
         yield "README.md: license badge label: expected one linked License badge"
@@ -79,7 +93,7 @@ def check():
     if link and not local_file(link[2], "LICENSE"):
         yield "README.md: License section link: expected LICENSE"
 
-    airplay = read_markdown("docs/airplay.md")
+    airplay = "\n".join(line for line, _ in read_markdown("docs/airplay.md"))
     cells = re.findall(r"^\|[ \t]*(Crossglide\b[^|\n]*)\|", airplay, re.MULTILINE)
     if [cell.strip() for cell in cells] != [f"Crossglide (`{license_id}`)"]:
         yield f"docs/airplay.md: Crossglide row license: expected {license_id}"
@@ -92,7 +106,7 @@ def check():
     if not local_file(path, GUIDE):
         yield f"README.md: merge-check badge destination: expected {GUIDE}"
         return
-    for heading, text in sections(read_markdown(path)):
+    for heading, text in sections(read_markdown(path, include_examples=True)):
         slug = re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-")
         if slug == anchor:
             if f"`{GATE}`" not in text and GATE not in text.splitlines():

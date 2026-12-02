@@ -28,6 +28,19 @@ class ProjectDocsTests(unittest.TestCase):
     def test_merged_documents(self):
         subprocess.run([sys.executable, CHECK], cwd=self.copy, check=True)
 
+    def test_correct_fields_with_fenced_copies(self):
+        for name, prefix in [(README, "[![Local merge checks]"), (README, "[![License:"),
+                             (README, "Crossglide's own code"), (AIRPLAY, "| Crossglide (")]:
+            path = self.copy / name
+            original = path.read_text(encoding="utf-8")
+            line, = [line for line in original.splitlines() if line.startswith(prefix)]
+            for fence in ["```", "~~~"]:
+                with self.subTest(field=prefix, fence=fence):
+                    example = f"{fence}md\n{line}\n{fence}\n"
+                    path.write_text(original.replace(line, example + line), encoding="utf-8")
+                    subprocess.run([sys.executable, CHECK], cwd=self.copy, check=True)
+            path.write_text(original, encoding="utf-8")
+
     def test_gate_command_in_fenced_shell_example(self):
         path = self.copy / GUIDE
         command = "python3 scripts/local-ci.py --base origin/main"
@@ -59,8 +72,15 @@ class ProjectDocsTests(unittest.TestCase):
             (AIRPLAY, f"Crossglide (`{license_id}`)", "Crossglide (`GPL-2.0-only`)",
              "docs/airplay.md: Crossglide row license"),
             (README, merge_badge, retired_badge, "README.md: merge-check badge"),
-            (README, merge_badge, f"<!--\n{merge_badge}\n-->\n{retired_badge}",
-             "README.md: merge-check badge"),
+        ]
+        # Place a correct example immediately before each stale published field.
+        for name, old, new, field in cases.copy():
+            lines = (self.copy / name).read_text(encoding="utf-8").splitlines()
+            line, = [line for line in lines if old in line]
+            for opening, closing in [("<!--", "-->"), ("```md", "```"), ("~~~md", "~~~")]:
+                example = f"{opening}\n{line}\n{closing}\n"
+                cases.append((name, line, example + line.replace(old, new), field))
+        cases.extend([
             (README, GUIDE + "#", "README.md#", "README.md: merge-check badge destination"),
             (README, "#before-you-open-a-pull-request", "#missing-heading",
              "README.md: merge-check badge heading"),
@@ -72,7 +92,7 @@ class ProjectDocsTests(unittest.TestCase):
              "README.md: merge-check badge heading"),
             (GUIDE, "`python3 scripts/local-ci.py --base origin/main`", "`just test`",
              "README.md: merge-check badge"),
-        ]
+        ])
         guide = (self.copy / GUIDE).read_text(encoding="utf-8")
         start = guide.index("## Before you open a pull request")
         section = guide[start:guide.index("\n## ", start)]
