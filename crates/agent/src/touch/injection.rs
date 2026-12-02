@@ -126,9 +126,12 @@ impl EdgeReturn {
         let reply = timeout_at(deadline, control.request(request))
             .await
             .map_err(|_| anyhow::anyhow!("TouchReturn 回执超时"))??;
+        // 回执和计时器可能同时就绪，以控制流读取回执的时刻判断是否逾期。
+        anyhow::ensure!(
+            reply.arrived < control.clock.at(deadline.into_std()),
+            "TouchReturn 回执超时"
+        );
         anyhow::ensure!(reply.body == Response::Ok, "TouchReturn: {:?}", reply.body);
-        // 回执和计时器可能同时就绪，timeout_at 此时可以先返回回执。
-        anyhow::ensure!(Instant::now() < deadline, "TouchReturn 回执超时");
         let _ = self.confirmed.send(());
         Ok(())
     }

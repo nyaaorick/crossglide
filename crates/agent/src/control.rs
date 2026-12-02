@@ -22,6 +22,7 @@ pub struct Stream {
 /// Sends requests to the peer over the control stream. Cheap to clone.
 #[derive(Clone)]
 pub struct Control {
+    pub(crate) clock: SessionClock,
     requests: mpsc::Sender<Outgoing>,
 }
 
@@ -122,11 +123,9 @@ pub fn serve(
     // Room for a burst of keystrokes; a request that finds the handlers' queue full is refused.
     let (requests, outgoing) = mpsc::channel(64);
     let (handler, handled) = mpsc::channel(64);
-    (
-        Control { requests },
-        handled,
-        run(stream, clock, outgoing, handler),
-    )
+    let control = Control { requests, clock };
+    let io = run(stream, control.clock, outgoing, handler);
+    (control, handled, io)
 }
 
 async fn run(

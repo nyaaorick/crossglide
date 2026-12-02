@@ -786,7 +786,11 @@ mod tests {
             back
         }
 
-        async fn late_return(&mut self, back: EdgeReturn) {
+        async fn resume_after_deadline(
+            &mut self,
+            back: EdgeReturn,
+            late_reply: bool,
+        ) -> anyhow::Result<()> {
             use std::task::{Context, Wake, Waker};
 
             struct Wakeup(tokio::sync::Notify);
@@ -808,18 +812,23 @@ mod tests {
                     .is_pending()
             );
             let held = self.hold_return().await;
-            // 计时器先唤醒一次。保持发送任务暂停，直到控制流读到迟到回执。
-            wakeup.0.notified().await;
-            assert!(started.elapsed() >= Duration::from_secs(2));
+            if late_reply {
+                // 等生产计时器唤醒发送任务后才放行回执。
+                wakeup.0.notified().await;
+                assert!(started.elapsed() >= Duration::from_secs(2));
+            }
             held.send(Response::Ok).unwrap();
             wakeup.0.notified().await;
-            // 同一控制流继续处理下一条消息，此时回执和计时器均已就绪。
+            // 收到回执的唤醒后，再让同一控制流处理一条消息。
             self.mac_control.send(Request::TouchLeave).await.unwrap();
             assert_eq!(self.handle(Request::TouchLeave).await, Response::Ok);
-            assert_eq!(
-                sending.await.unwrap_err().to_string(),
-                "TouchReturn 回执超时"
-            );
+            if !late_reply {
+                assert!(started.elapsed() < Duration::from_secs(2));
+                // 回执已读，继续暂停，直到生产计时器也已唤醒发送任务。
+                wakeup.0.notified().await;
+                assert!(started.elapsed() >= Duration::from_secs(2));
+            }
+            sending.await
         }
 
         fn send_return(&self, back: EdgeReturn) -> JoinHandle<anyhow::Result<()>> {
@@ -1051,9 +1060,7 @@ mod tests {
             );
 
             let back = second.edge_return(3).await;
-            let sending = second.send_return(back);
-            second.hold_return().await.send(Response::Ok).unwrap();
-            sending.await.unwrap().unwrap();
+            second.resume_after_deadline(back, false).await.unwrap();
             wait_owner(&mut owner, InputOwner::Mac).await;
             assert!(!second.pc.device.active && !second.capture.active.load(SeqCst));
             assert_eq!(*hint.borrow(), None);
@@ -1107,7 +1114,13 @@ mod tests {
                 enter.await.unwrap().unwrap();
                 let back = peer.edge_return(2).await;
                 if response == Some(Response::Ok) {
-                    peer.late_return(back).await;
+                    assert_eq!(
+                        peer.resume_after_deadline(back, true)
+                            .await
+                            .unwrap_err()
+                            .to_string(),
+                        "TouchReturn 回执超时"
+                    );
                 } else {
                     let sending = peer.send_return(back);
                     let held = peer.hold_return().await;
