@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "trust"))
 from preview_source import Source, version_tuple
 from preview import Preview
+import native
 
 
 TARGET = "x86_64-pc-windows-msvc"
@@ -245,6 +247,38 @@ class PreviewTest(unittest.TestCase):
         self.assertEqual(self.native.events[-1], ("start", "0.1.9"))
         self.assertEqual(self.native.login, f'"{self.native.exe}"')
 
+    def test_live_tray_without_agent_readiness_restores_working_version(self):
+        self.baseline()
+        self.preview.prepare("0.1.10")
+        children = []
+        real_popen = subprocess.Popen
+
+        def launch(args, **kwargs):
+            exe, flag, ready_file = args
+            self.assertEqual((exe, flag), (self.native.exe, "--preview-ready-file"))
+            self.assertFalse(ready_file.exists())
+            if self.native.installed_version() == "0.1.10":
+                script = "import time; print('agent startup failed', flush=True); time.sleep(60)"
+            else:
+                self.assertIsNotNone(children[0].returncode)
+                script = "import pathlib, sys, time; pathlib.Path(sys.argv[1]).touch(); time.sleep(60)"
+            child = real_popen([sys.executable, "-c", script, ready_file], **kwargs)
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            children.append(child)
+            return child
+
+        with (patch.object(self.native, "start", native.start),
+              patch.object(native.subprocess, "Popen", side_effect=launch),
+              patch.object(native, "STARTUP_TIMEOUT", 1)):
+            with self.assertRaisesRegex(RuntimeError, "did not confirm agent startup"):
+                self.preview.apply_on_exit()
+
+        self.assert_installed("0.1.9")
+        self.assertEqual(len(children), 2)
+        self.assertIsNone(children[1].poll())
+        self.assertIsNone(json.loads(self.preview.journal.read_text())["pending"])
+
     def test_recover_after_msi_commits_before_startup(self):
         self.baseline()
         self.preview.prepare("0.1.10")
@@ -294,7 +328,6 @@ class PreviewTest(unittest.TestCase):
         self.assertEqual(self.builds, ["0.1.10"])
 
     def test_reject_unsupported_native_host_before_building(self):
-        import native
         with patch.object(native.platform, "system", return_value="Darwin"):
             with self.assertRaises(ValueError):
                 Preview(self.root, native, self.verify, self.build).prepare("0.1.9")

@@ -5,6 +5,8 @@ from pathlib import Path
 import platform
 import struct
 import subprocess
+import tempfile
+import time
 
 UPGRADE_CODE = "A8132CED-9A3B-417D-8A2D-7F701079F952"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -111,15 +113,33 @@ def uninstall(msi):
     _msi("/x", msi)
 
 
+STARTUP_TIMEOUT = 30
+
+
 def start():
     exe = _exe()
-    process = subprocess.Popen([exe], cwd=exe.parent, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        code = process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        return
-    raise RuntimeError(f"The installed tray exited during startup (exit code {code})")
+    with tempfile.TemporaryDirectory(prefix="crossglide-start-") as directory:
+        ready = Path(directory) / "ready"
+        process = subprocess.Popen([exe, "--preview-ready-file", ready], cwd=exe.parent,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + STARTUP_TIMEOUT
+            while time.monotonic() < deadline:
+                if ready.is_file() and process.poll() is None:
+                    return
+                try:
+                    code = process.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    continue
+                raise RuntimeError(f"The installed tray exited during startup (exit code {code})")
+            raise RuntimeError("The installed tray did not confirm agent startup")
+        except Exception:
+            # Recovery needs this particular trial launch to release the installed EXE.
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            raise
 
 
 def read_login():

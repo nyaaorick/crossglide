@@ -43,7 +43,8 @@ const LINE: usize = 90;
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("airplay")) {
+    let command = args.next();
+    if command.as_deref() == Some(std::ffi::OsStr::new("airplay")) {
         if let Err(error) = crossglide_airplay::run_command("crossglide airplay", args) {
             eprintln!("error: {error:#}");
             std::process::exit(1);
@@ -78,7 +79,12 @@ fn main() {
     if let Err(e) = autostart::refresh() {
         warn!("can't update Start at login: {e:#}");
     }
-    run(Agent::new(&dir), dir);
+    let ready_file = if command.as_deref() == Some(std::ffi::OsStr::new("--preview-ready-file")) {
+        args.next().map(PathBuf::from)
+    } else {
+        None
+    };
+    run(Agent::new(&dir), dir, ready_file);
 }
 
 fn lock(dir: &Path) -> Result<Option<File>> {
@@ -386,7 +392,8 @@ enum UiEvent {
     Driver(String),
 }
 
-fn run(mut agent: Agent, dir: PathBuf) -> ! {
+fn run(mut agent: Agent, dir: PathBuf, mut ready_file: Option<PathBuf>) -> ! {
+    let mut ready_since = None;
     #[allow(unused_mut)]
     let mut event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
     #[cfg(target_os = "macos")]
@@ -441,6 +448,7 @@ fn run(mut agent: Agent, dir: PathBuf) -> ! {
                         if agent.audio { "on" } else { "off" }
                     );
                     agent.stop();
+                    ready_since = None;
                     agent.start();
                 } else if menu.id == *tray.open_log.id() {
                     open(&dir.join(LOG_FILE));
@@ -480,6 +488,25 @@ fn run(mut agent: Agent, dir: PathBuf) -> ! {
             _ => {}
         }
         agent.check();
+        if let Some(path) = &ready_file {
+            if agent.settings.is_err() || agent.exited.is_some() {
+                *control_flow = ControlFlow::Exit;
+                return;
+            }
+            if agent.status().started {
+                if ready_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(5)
+                {
+                    if let Err(e) = File::create_new(path) {
+                        error!("cannot report preview startup: {e}");
+                        *control_flow = ControlFlow::Exit;
+                        return;
+                    }
+                    ready_file = None;
+                }
+            } else {
+                ready_since = None;
+            }
+        }
         if let Some(tray) = &mut tray {
             tray.show(view(&agent));
         }

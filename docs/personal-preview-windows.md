@@ -31,7 +31,7 @@ Keep this directory across upgrades. If the PC already has a Crossglide MSI inst
 
 ## Prepare and apply
 
-Replace the example version with one the owner approved for `x86_64-pc-windows-msvc`. In a new PowerShell, set `$preview` as above and select the preview signing thumbprint before preparing.
+Choose a build that includes the tray startup check added with this helper. On an unpaired PC, fill in the peer fingerprint in the generated `agent.toml` before retrying a failed first install. Replace the example version with one the owner approved for `x86_64-pc-windows-msvc`. In a new PowerShell, set `$preview` as above and select the preview signing thumbprint before preparing.
 
 ```powershell
 py -3 -I "$preview\preview.py" prepare 0.1.10
@@ -40,9 +40,9 @@ if ($LASTEXITCODE -eq 0) { py -3 -I "$preview\preview.py" apply-on-exit }
 
 `prepare` may run while the tray is serving a session. It checks the signed version and target, builds from the temporary verified checkout, and records the commit, target, version and MSI digest in `windows-preview.json`. A rejected preparation leaves the installed tray and any previously staged update usable.
 
-`apply-on-exit` waits for the installed executable to exit naturally. Return keyboard and pointer control to the Mac, stop any active display reception, then quit the Windows tray when ready. The command rechecks the installed version, applies the MSI and launches `%LOCALAPPDATA%\Crossglide\crossglide.exe`. A tray exit during the first five seconds counts as startup failure. A surviving tray commits the new version. The Start menu shortcut, per-user MSI upgrade identity, login preference and files in `%APPDATA%\crossglide` carry forward. Driver installation remains a separate tray action.
+`apply-on-exit` waits for the installed executable to exit naturally. Return keyboard and pointer control to the Mac, stop any active display reception, then quit the Windows tray when ready. The command rechecks the installed version, applies the MSI and launches `%LOCALAPPDATA%\Crossglide\crossglide.exe`. The version commits after the tray loads its settings and reports that its agent has been running in listen or reconnect mode for five seconds. The Mac can be offline. If settings or agent startup fails, the tray exits. If the trial launch gives no readiness signal within 30 seconds, the helper stops that launch and restores the prior installation. The Start menu shortcut, per-user MSI upgrade identity, login preference and files in `%APPDATA%\crossglide` carry forward. Driver installation remains a separate tray action.
 
-P31 can invoke these same two commands from the installed session. It owns the handoff and display activity decisions before requesting tray exit. The helper waits for exit and never requests it. Commands take an exclusive lock. Retry a busy command after the active one finishes.
+P31 can invoke these same two commands from the installed session. It owns the handoff and display activity decisions before requesting tray exit. The helper waits for the active session to exit before installing. Commands take an exclusive lock. Retry a busy command after the active one finishes.
 
 ## Recover or return to the previous build
 
