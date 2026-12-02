@@ -94,4 +94,4 @@ Crossglide is an independent, pure-Rust project. The idea of gliding a pointer o
 
 ## License
 
-[GPL-2.0-only](LICENSE).
+Crossglide's own code is licensed under [0BSD](LICENSE). Third-party components are governed by their respective licenses.

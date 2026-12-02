@@ -222,7 +222,7 @@ flowchart LR
 | Compression | libopus via the `opus` crate (0.4), which builds libopus from source with CMake and links it statically | BSD licence; about 128 kbps stereo sounds close to lossless; a few ms per frame; built-in packet-loss concealment. Measured on the Mac: about 1% of one core to encode ([M1](../ROADMAP.md#m1-audio-spike)) |
 | Transport | QUIC datagrams | See [Transport](#transport) |
 
-SonoBus isn't used. It targets multi-party music sessions and depends on JUCE, and its GPL-3.0 licence doesn't combine with this project's GPL-2.0-only. Its ideas (jitter buffering, Opus tuning) are reused, not its code.
+SonoBus targets multi-party music sessions and depends on JUCE. Crossglide implements the jitter buffering and Opus tuning independently.
 
 The work beyond the two libraries:
 
@@ -248,7 +248,7 @@ An ESP32-S3 plugged into the PC's USB port can appear as a keyboard, mouse or ev
 
 ## Licence and dependencies
 
-GPL-2.0-only for the whole project. It was chosen while Crossglide was planned as a Deskflow fork; no Deskflow code is in it now, so the licence is free to be reconsidered ([Open questions](#open-questions)). macOS 测试包随附锁定依赖的许可声明。公开分发前须解决 GPL-2.0-only 与 Apache-2.0 依赖的兼容问题。
+Crossglide's own code is licensed under [0BSD](../LICENSE). Each third-party component remains subject to its own license. The macOS package includes notices for the dependencies selected by the lockfile. Release review verifies the notice and source obligations of the actual distributed files.
 
 ## Decisions
 
@@ -257,7 +257,7 @@ GPL-2.0-only for the whole project. It was chosen while Crossglide was planned a
 | Languages | Rust for all code except the Windows driver, which is C | Swift (Mac-only, needs a Swift ↔ Rust bridge, second UI) |
 | Deskflow | None of its code or protocol: keys, touch and switching are Crossglide's own, in Rust. It was vendored as a submodule until 2026-09-30, when nothing used it | Keeping its C++ core (a second language and build system, and its protocol can't carry touch frames); staying protocol-compatible (limits every new feature) |
 | UI | One Rust UI (`tray-icon` + `egui`) on both OSes | Qt, Tauri (adds a web frontend) |
-| Licence | GPL-2.0-only；macOS 测试包收集依赖声明 | 公开发行前须解决与 Apache-2.0 依赖的兼容性 |
+| Licence | 0BSD for Crossglide's own code | Review the licenses and notices for the third-party components included in each release |
 | Transport | QUIC (`quinn`) over UDP: keys on a reliable stream, touch and audio as datagrams | Raw UDP (no encryption or reliable streams), TCP (head-of-line blocking) |
 | Audio | `cpal` + libopus, own jitter buffer | SonoBus (GPL-3.0, JUCE, built for multi-party) |
 | Touch capture | MultitouchSupport from Rust | `NSTouch` (only works while our window is focused) |
@@ -276,5 +276,4 @@ GPL-2.0-only for the whole project. It was chosen while Crossglide was planned a
 - [x] Keep Deskflow's core? No: Crossglide is pure Rust, and the submodule was removed (2026-09-30); see [Decisions](#decisions).
 - [ ] Clipboard sharing: Deskflow's core would have provided it; now it needs building, or is left out.
 - [ ] ESP32 route: speak the Deskflow/Barrier protocol for existing firmware, or write firmware for Crossglide's own?
-- [ ] Licence: keep GPL-2.0-only now that no Deskflow code is in the project, or choose another?
 - [x] Order of work: audio first (PC → Mac), then Rust agent + UI with pairing → logs and config → MCP → touchpad (riskiest last). Touchpad was brought forward; see [ROADMAP.md](../ROADMAP.md).

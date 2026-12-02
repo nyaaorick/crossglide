@@ -54,6 +54,6 @@ jobs:
 
 ## 随包许可与公开发布条件
 
-`Contents/Resources/LICENSE` 是 Crossglide 的 GPL-2.0-only 许可。同目录的 `COPYRIGHT-library.html` 来自构建时 `rustc --print sysroot` 对应的工具链，包含静态链接的 Rust 标准库及其内含组件的许可与版权声明。`THIRD-PARTY.txt` 按当前目标的 Cargo 常规依赖树列出版本、许可表达式和上游地址，附带 crate 内的许可、版权与 NOTICE 文件，包括静态链接的 libopus 的 COPYING 和 ring 的 BoringSSL 声明。对未在 crate 内单独提供许可文件的依赖，另附 dasp 上游的 MIT 声明（`97c3bb9`）、objc2 上游许可说明（`8852b42`），以及 realfft 声明的 MIT 条款与作者信息。新增依赖缺失声明时构建会报错。
+`Contents/Resources/LICENSE` contains the 0BSD license for Crossglide's own code.同目录的 `COPYRIGHT-library.html` 来自构建时 `rustc --print sysroot` 对应的工具链，包含静态链接的 Rust 标准库及其内含组件的许可与版权声明。`THIRD-PARTY.txt` 按当前目标的 Cargo 常规依赖树列出版本、许可表达式和上游地址，附带 crate 内的许可、版权与 NOTICE 文件，包括静态链接的 libopus 的 COPYING 和 ring 的 BoringSSL 声明。对未在 crate 内单独提供许可文件的依赖，另附 dasp 上游的 MIT 声明（`97c3bb9`）、objc2 上游许可说明（`8852b42`），以及 realfft 声明的 MIT 条款与作者信息。新增依赖缺失声明时构建会报错。
 
-当前锁定版本的 `ring` 声明 `Apache-2.0 AND ISC`，`cpal`、`tao` 和 `gethostname` 声明 `Apache-2.0`，`dpi` 声明 `Apache-2.0 AND MIT`。项目设计已记录 GPL-2.0-only 的兼容性阻碍。当前产物供安装验证，公开发行前由维护者解决许可兼容性、复核随包声明并安排对应源码的提供方式。
+The locked version of `ring` declares `Apache-2.0 AND ISC`. The locked versions of `cpal`, `tao`, and `gethostname` declare `Apache-2.0`, and `dpi` declares `Apache-2.0 AND MIT`. Before public distribution, verify the bundled notices and provide the corresponding source where the dependencies require it.
