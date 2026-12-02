@@ -2,9 +2,29 @@ import runpy
 import unittest
 from pathlib import Path
 
-select = runpy.run_path(Path(__file__).with_name("ci-scope.py"))["select"]
+select_jobs = runpy.run_path(Path(__file__).with_name("ci-scope.py"))["select"]
 MAC = "macos-latest"
 WINDOWS = "windows-latest"
+
+
+def select(paths):
+    # 固定成员和依赖关系，使范围自测独立于当前 checkout 的 Cargo 清单。
+    crates = Path.cwd() / "crates"
+    dependencies = {
+        "touch": [],
+        "audio": [],
+        "agent": ["audio", "touch"],
+        "ui": ["agent"],
+        "spike": ["audio"],
+        "new": ["spike"],
+    }
+    packages = [
+        {"name": f"crossglide-{name}",
+         "manifest_path": str(crates / name / "Cargo.toml"),
+         "dependencies": [{"path": str(crates / dep)} for dep in deps]}
+        for name, deps in dependencies.items()
+    ]
+    return select_jobs(paths, {"packages": packages})
 
 
 def job(os, *crates, audit=False):
@@ -28,7 +48,7 @@ class ScopeTests(unittest.TestCase):
 
     def test_shared_audio_callers(self):
         self.assertEqual(select(["crates/audio/src/lib.rs"]),
-                         [job(os, "agent", "audio", "spike", "ui") for os in (MAC, WINDOWS)])
+                         [job(os, "agent", "audio", "new", "spike", "ui") for os in (MAC, WINDOWS)])
 
     def test_dependency_changes(self):
         self.assertEqual(select(["Cargo.lock"]), [job(MAC, audit=True)])
@@ -37,7 +57,7 @@ class ScopeTests(unittest.TestCase):
                           job(WINDOWS, "agent", "touch", "ui")])
 
     def test_workspace_configuration(self):
-        crates = ("agent", "audio", "spike", "touch", "ui")
+        crates = ("agent", "audio", "new", "spike", "touch", "ui")
         for path in ("Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"):
             with self.subTest(path=path):
                 self.assertEqual(select([path]), [job(MAC, *crates, audit=path == "Cargo.toml"),

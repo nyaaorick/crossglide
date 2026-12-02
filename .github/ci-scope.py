@@ -15,10 +15,7 @@ PLATFORM_FILES = {
 }
 
 
-def select(paths):
-    metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"]
-    ))
+def select(paths, metadata):
     packages = {
         Path(package["manifest_path"]).parent: package["name"]
         for package in metadata["packages"]
@@ -72,7 +69,10 @@ def select(paths):
 
 if __name__ == "__main__":
     paths = os.fsdecode(sys.stdin.buffer.read()).split("\0")
-    jobs = json.dumps(select(path for path in paths if path))
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"]
+    ))
+    jobs = json.dumps(select(filter(None, paths), metadata))
     print(jobs)
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as stream:
