@@ -19,8 +19,27 @@ def read_markdown(path):
 
 def sections(markdown):
     """Pair each heading with the instructions immediately beneath it."""
-    parts = re.split(r"^#{1,6} +(.+?) *$", markdown, flags=re.MULTILINE)
-    return zip(parts[1::2], parts[2::2])
+    title = None
+    body = []
+    fence = ""
+    for line in markdown.splitlines():
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip(" \t"):
+                fence = ""
+        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            fence = marker[1]
+        else:
+            heading = re.fullmatch(r"#{1,6} +(.+?) *", line)
+            if heading:
+                if title is not None:
+                    yield title, "\n".join(body)
+                title = heading[1]
+                body = []
+                continue
+        body.append(line)
+    if title is not None:
+        yield title, "\n".join(body)
 
 
 def local_file(link, expected):

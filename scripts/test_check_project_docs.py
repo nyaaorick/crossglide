@@ -28,6 +28,16 @@ class ProjectDocsTests(unittest.TestCase):
     def test_merged_documents(self):
         subprocess.run([sys.executable, CHECK], cwd=self.copy, check=True)
 
+    def test_gate_command_in_fenced_shell_example(self):
+        path = self.copy / GUIDE
+        command = "python3 scripts/local-ci.py --base origin/main"
+        guide = path.read_text(encoding="utf-8")
+        start = guide.index("Run the local merge gate")
+        end = guide.index("\n", start)
+        example = f"```sh\n# Run the gate\n{command}\n```"
+        path.write_text(guide[:start] + example + guide[end:], encoding="utf-8")
+        subprocess.run([sys.executable, CHECK], cwd=self.copy, check=True)
+
     def test_lint_rejects_stale_documents(self):
         actions = "https://github.com/nyaaorick/crossglide/actions/workflows/ci.yml"
         retired_badge = f"[![CI]({actions}/badge.svg)]({actions})"
@@ -63,6 +73,13 @@ class ProjectDocsTests(unittest.TestCase):
             (GUIDE, "`python3 scripts/local-ci.py --base origin/main`", "`just test`",
              "README.md: merge-check badge"),
         ]
+        guide = (self.copy / GUIDE).read_text(encoding="utf-8")
+        start = guide.index("## Before you open a pull request")
+        section = guide[start:guide.index("\n## ", start)]
+        for opening, closing in [("```markdown", "```"), ("  ~~~~md\n~~~", "  ~~~~")]:
+            cases.append((GUIDE, section, f"{opening}\n{section}\n{closing}\n",
+                          "README.md: merge-check badge heading"))
+
         for name, old, new, field in cases:
             with self.subTest(field=field, replacement=new):
                 path = self.copy / name
