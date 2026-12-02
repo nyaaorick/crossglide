@@ -56,7 +56,7 @@ Set up only what audio needs. The UI crate waits until [M6](#later-milestones).
 - [x] `justfile` with `just dev`, `just test`, `just lint` (`cargo fmt --check`, `cargo clippy -D warnings`), `just deny`
 - [x] CI builds and tests on `macos-latest` and `windows-latest` (`.github/workflows/ci.yml`); the first run passed on both
 - [x] Dependency check (`cargo deny`: advisories, bans, sources). Licences aren't checked ([Decisions](docs/DESIGN.md#decisions)).
-- [x] `LICENSE` (GPL-2.0) at the repo root
+- [x] Repository license in [LICENSE](LICENSE).
 
 **Done when:** a fresh clone builds and passes `just test` on both machines and in CI. Done: it passes on the Mac, on the PC and in CI.
 

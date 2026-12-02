@@ -8,7 +8,7 @@ Glide the pointer off the edge of your Mac's screen and it lands on the PC, driv
 The PC's audio plays out of the Mac. All of it runs over one encrypted connection on your local network, and it's written in Rust.
 
 [![Local merge checks](https://img.shields.io/badge/merge_checks-local-blue.svg)](docs/CONTRIBUTING.md#before-you-open-a-pull-request)
-[![License: GPL v2](https://img.shields.io/badge/license-GPL--2.0-blue.svg)](LICENSE)
+[![License: 0BSD](https://img.shields.io/badge/license-0BSD-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/rust-2024-orange.svg)
 ![Status](https://img.shields.io/badge/status-alpha-yellow.svg)
 
@@ -98,4 +98,4 @@ Crossglide is an independent, pure-Rust project. The idea of gliding a pointer o
 
 ## License
 
-[GPL-2.0-only](LICENSE).
+Crossglide's own code is licensed under [0BSD](LICENSE). Third-party components are governed by their respective licenses.
