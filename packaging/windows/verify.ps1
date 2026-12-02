@@ -57,9 +57,28 @@ function Start-Tray {
     Wait-For { Get-Process crossglide -ErrorAction SilentlyContinue | Where-Object Path -eq $exe } '开始菜单未启动安装版'
     Get-Process crossglide | Where-Object Path -eq $exe
 }
+$log = Join-Path (Split-Path $config) 'agent.log'
 $tray = Start-Tray
 try {
     Wait-For { Test-Path $config } '安装版未生成用户配置'
+    # Exercise the original installed icon before killing the setup process.
+    foreach ($enabled in @($true, $false)) {
+        $transition = if ($enabled) { 'enable' } else { 'disable' }
+        try {
+            python packaging/windows/toggle-login.py $tray.Id
+            if ($LASTEXITCODE) { throw "Installed tray menu failed to $transition Start at login" }
+            Wait-For {
+                if ($enabled) { (LoginCommand) -ceq "`"$exe`"" }
+                else { $null -eq (LoginCommand) }
+            } "Unexpected Run value after selecting Start at login to $transition it"
+            if ($enabled) { Write-Host "Start at login enabled. Verified Run value $(LoginCommand)" }
+            else { Write-Host 'Start at login disabled. Verified Run value absent.' }
+        } catch {
+            Write-Host "Installed PID $($tray.Id), transition $transition, Run value '$(LoginCommand)'"
+            Get-Content -LiteralPath $log -ErrorAction SilentlyContinue
+            throw
+        }
+    }
 } finally {
     $tray.Kill()
     $tray.WaitForExit()
@@ -94,28 +113,10 @@ $configHash = (Get-FileHash $config).Hash
 $peer = Start-Process $agent -ArgumentList "--config-dir `"$peerDir`" run" -PassThru
 try {
     $tray = Start-Tray
-    $log = Join-Path (Split-Path $config) 'agent.log'
     Wait-For {
         if ($peer.HasExited -or $tray.HasExited) { throw '配对进程提前退出' }
         Select-String -Path $log -Pattern "connected to .* at .*:${port}; max datagram" -Quiet
     } '安装版未与配对端完成握手'
-    foreach ($enabled in @($true, $false)) {
-        $transition = if ($enabled) { 'enable' } else { 'disable' }
-        try {
-            python packaging/windows/toggle-login.py $tray.Id
-            if ($LASTEXITCODE) { throw "Installed tray menu failed to $transition Start at login" }
-            Wait-For {
-                if ($enabled) { (LoginCommand) -ceq "`"$exe`"" }
-                else { $null -eq (LoginCommand) }
-            } "Unexpected Run value after selecting Start at login to $transition it"
-            if ($enabled) { Write-Host "Start at login enabled. Verified Run value $(LoginCommand)" }
-            else { Write-Host 'Start at login disabled. Verified Run value absent.' }
-        } catch {
-            Write-Host "Installed PID $($tray.Id), transition $transition, Run value '$(LoginCommand)'"
-            Get-Content -LiteralPath $log -ErrorAction SilentlyContinue
-            throw
-        }
-    }
 
     try {
         $helper = Start-Process $exe -Verb RunAs -ArgumentList '--install-driver' -PassThru

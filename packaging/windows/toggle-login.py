@@ -1,10 +1,10 @@
 """Select Start at login from the installed tray's native popup menu."""
 
 import ctypes
+from ctypes import wintypes
 import sys
 import time
 
-import win32api
 import win32con
 import win32gui
 import win32gui_struct
@@ -14,20 +14,55 @@ from pywinauto.win32functions import GetGUIThreadInfo, GetMenuBarInfo
 from pywinauto.win32structures import GUITHREADINFO, MENUBARINFO
 
 
-def notification_icon():
+# tray-icon 0.25.1 allocates the builder ID (1), then the Win32 icon ID (2).
+# Crossglide creates one TrayIconBuilder and uses the default null GUID.
+ICON_ID = 2
+
+
+class NotifyIconIdentifier(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("hWnd", wintypes.HWND),
+        ("uID", wintypes.UINT),
+        ("guidItem", ctypes.c_ubyte * 16),
+    ]
+
+
+def shell_icon(tray):
+    identifier = NotifyIconIdentifier(ctypes.sizeof(NotifyIconIdentifier), tray, ICON_ID)
+    get_rect = ctypes.windll.shell32.Shell_NotifyIconGetRect
+    get_rect.argtypes = [ctypes.POINTER(NotifyIconIdentifier), ctypes.POINTER(wintypes.RECT)]
+    get_rect.restype = ctypes.c_long
     desktop = Desktop(backend="uia")
-    taskbar = Desktop(backend="win32").window(class_name="Shell_TrayWnd")
-    tray_handle = taskbar.child_window(class_name="TrayNotifyWnd").handle
-    tray = desktop.window(handle=tray_handle)
-    selector = dict(title_re=r"^Crossglide(?:$|:)", control_type="Button")
-    icon = tray.child_window(**selector)
-    if not icon.exists(timeout=2) or not icon.is_visible():
-        overflow = desktop.window(class_name="NotifyIconOverflowWindow")
-        if not overflow.exists(timeout=0) or not overflow.is_visible():
-            tray.child_window(class_name="Button", control_type="Button").click_input()
-        icon = overflow.child_window(**selector)
-    icon.wait("visible enabled", timeout=15)
-    return icon.wrapper_object()
+    deadline = time.monotonic() + 15
+    opened_overflow = False
+    observations = set()
+    while time.monotonic() < deadline:
+        rect = wintypes.RECT()
+        result = get_rect(ctypes.byref(identifier), ctypes.byref(rect))
+        detail = f"icon hwnd={tray} id={ICON_ID} HRESULT=0x{result & 0xffffffff:08x}"
+        if result == 0 and rect.right > rect.left and rect.bottom > rect.top:
+            point = ((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
+            element = desktop.from_point(*point)
+            label = element.window_text()
+            detail += f" rect={(rect.left, rect.top, rect.right, rect.bottom)} hit={label!r}"
+            if label == "Crossglide" or label.startswith("Crossglide:"):
+                print(detail, flush=True)
+                return point
+        if detail not in observations:
+            print(detail, flush=True)
+            observations.add(detail)
+        if not opened_overflow:
+            overflow = desktop.window(class_name="NotifyIconOverflowWindow")
+            if not overflow.exists(timeout=0) or not overflow.is_visible():
+                taskbar = Desktop(backend="win32").window(class_name="Shell_TrayWnd")
+                tray_area = desktop.window(handle=taskbar.child_window(class_name="TrayNotifyWnd").handle)
+                chevron = tray_area.child_window(class_name="Button", control_type="Button")
+                if chevron.exists(timeout=0) and chevron.is_visible():
+                    chevron.click_input()
+                    opened_overflow = True
+        time.sleep(0.1)
+    raise RuntimeError(f"Installed notification icon unavailable: {sorted(observations)}")
 
 
 def windows_of_class(name):
@@ -113,20 +148,20 @@ def select_login(tray, thread, pid):
 
 def toggle(pid):
     print(f"Locating notification icon for installed PID {pid}", flush=True)
-    icon = notification_icon()
-    rect = icon.rectangle()
-    print(f"Matched notification icon {icon.window_text()!r} at {rect}", flush=True)
-    trays = [hwnd for hwnd in windows_of_class("tray_icon_app")
-             if win32process.GetWindowThreadProcessId(hwnd)[1] == pid]
-    if len(trays) != 1:
-        raise RuntimeError(f"Expected one tray_icon_app window for PID {pid}, found {trays}")
+    deadline = time.monotonic() + 15
+    while True:
+        trays = [hwnd for hwnd in windows_of_class("tray_icon_app")
+                 if win32process.GetWindowThreadProcessId(hwnd)[1] == pid]
+        if len(trays) == 1:
+            break
+        if len(trays) > 1 or time.monotonic() >= deadline:
+            raise RuntimeError(f"Expected one tray_icon_app window for PID {pid}, found {trays}")
+        time.sleep(0.1)
     tray = trays[0]
     thread, _ = win32process.GetWindowThreadProcessId(tray)
     print(f"Opening installed tray menu hwnd={tray} thread={thread}", flush=True)
-    # tray-icon 0.25.1 queries the shell icon rectangle, then opens the
-    # HMENU at the cursor on receipt of its notification callback (6002).
-    win32api.SetCursorPos(((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2))
-    win32gui.PostMessage(tray, 6002, 0, win32con.WM_RBUTTONUP)
+    point = shell_icon(tray)
+    mouse.click(button="right", coords=point)
     select_login(tray, thread, pid)
 
 
