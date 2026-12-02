@@ -208,7 +208,8 @@ class Transaction:
         try:
             exchange(self.app, self.other)
             start(self.app, candidate=True)
-        except Exception:
+        except Exception as error:
+            print(f"Preview activation failed, attempting recovery: {error}", file=sys.stderr, flush=True)
             self.recover()
             raise
         write(self.version, r["new"])

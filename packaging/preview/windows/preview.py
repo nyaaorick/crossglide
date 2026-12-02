@@ -190,7 +190,8 @@ class Preview:
                 atomic_write(self.marker, (version(candidate) + "\n").encode())
                 committed = dict(current=candidate, previous=old, pending=None, staged=None)
                 self.save(committed)
-            except Exception:
+            except Exception as error:
+                print(f"Preview activation failed, attempting recovery: {error}", file=sys.stderr, flush=True)
                 self.restore(state)
                 raise
             self.prune(committed)
