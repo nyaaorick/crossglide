@@ -47,6 +47,14 @@ const LINE: usize = 90;
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
+    #[cfg(windows)]
+    if command.as_deref() == Some(std::ffi::OsStr::new("update")) {
+        let code = update::windows::run(args).unwrap_or_else(|error| {
+            eprintln!("installed update failed: {error:#}");
+            1
+        });
+        std::process::exit(code);
+    }
     if command.as_deref() == Some(std::ffi::OsStr::new("airplay")) {
         if let Err(error) = crossglide_airplay::run_command("crossglide airplay", args) {
             eprintln!("error: {error:#}");
@@ -602,6 +610,13 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
                 Ok(made) => {
                     tray = Some(made);
                     agent.start();
+                    #[cfg(all(windows, feature = "msi-update-fixture"))]
+                    if ready_file.is_some()
+                        && option_env!("CROSSGLIDE_UPDATE_FIXTURE_AGENT_FAILURE") == Some("1")
+                    {
+                        // Reproduce a tray that survives a failed input agent.
+                        agent.stop();
+                    }
                 }
                 Err(e) => {
                     error!("can't create the tray icon: {e:#}");

@@ -54,6 +54,24 @@ For a manual candidate run, configure the repository secrets `MACOS_DEVELOPER_ID
 | macOS ZIP | `shasum -a 256 Crossglide-*.zip` | Move `Crossglide.app` to `/Applications` or `~/Applications` before starting it. |
 | Windows x86_64 MSI | `Get-FileHash .\Crossglide-*.msi -Algorithm SHA256` in PowerShell | The per-user MSI installs the tray at `%LOCALAPPDATA%\Crossglide\crossglide.exe`. |
 
+## Update an installed Windows release
+
+The Windows entry in `updater-assets.json` maps the release version to `Crossglide-VERSION-windows-x86_64.msi` next to the manifest on the same Release. It must identify platform `windows`, architecture `x86_64`, target `x86_64-pc-windows-msvc` and the MSI SHA-256. The installed updater accepts a newer stable three-part MSI version. Preparation and commit check the MSI’s Windows Installer platform, UpgradeCode, product and tray versions, digest and trusted embedded Authenticode signature.
+
+Run these commands from PowerShell as the user who installed Crossglide. Supply a downloaded release manifest or its HTTPS URL. On the first update, the updater fetches the working MSI from its `vVERSION` Release and matches its product and package codes to the installed registration. You can also supply that signed installer as a local file. Subsequent updates reuse the retained MSI.
+
+```powershell
+$tray = Join-Path $env:LOCALAPPDATA 'Crossglide\crossglide.exe'
+& $tray update prepare .\updater-assets.json .\original.msi | Out-Null
+if ($LASTEXITCODE -eq 10) {
+    & $tray update commit | Out-Null
+}
+```
+
+Preparation returns 10 when staged, 0 when already current or newer, and 1 on failure. Commit launches a helper that waits for all copies of the installed executable to exit. Return input control and stop active display sessions before quitting the tray. The helper upgrades the MSI in place and starts the tray from its registered path. The transaction commits after the tray reports five seconds of agent readiness. A trial startup failure triggers restoration of the working MSI and login command followed by a verified restart. After an interruption, run `& $tray update recover | Out-Null` and quit the tray when safe. Diagnostics are in `%LOCALAPPDATA%\CrossglideUpdate\updater.log`. Automated checks and session-aware exit scheduling for public releases are tracked in #7.
+
+The explicit Windows package workflow uses three distinguishable application builds, a disposable test signer pinned at compile time, and a separate fixture cache. It checks the migrated login command, pinned peer handshake, failed-agent rollback and the restored login command alongside the existing installation and driver smoke checks. To exercise the same release selection and transaction on Linux, install PowerShell 7 (`pwsh`) and run `python3 -B packaging/windows/test_installed_update.py -v`. This uses the release assembler and substitutes Windows observations at the MSI, certificate, registry and process boundaries. Native Windows installation, device observations and production signatures were skipped on Linux. Record actual signing and publication against the corresponding release.
+
 ## Native verification and signing
 
 On a Mac with a logged-in graphical session, run `python3 packaging/macos/package.py`, then `python3 packaging/macos/verify.py target/package-macos` for the ad-hoc test package. The stable bundle identifier is `com.crossglide.tray`. The installation smoke opens copies of the downloaded app in isolated home directories, exchanges fingerprints, tests the installed LaunchAgent and removes the temporary installations. The P5 hosted acceptance exercised the same-job download. The independent handoff requires its own run record for the selected candidate. [Mac acceptance run](https://github.com/nyaaorick/crossglide/actions/runs/46863833072/job/143399824011) · [Mac packaging and install steps](../packaging/macos/README.md)
@@ -86,6 +104,8 @@ Issue #44 tracks SignPath Foundation enrollment and the first approved productio
 | `SIGNPATH_PROJECT` and `SIGNPATH_POLICY` | Crossglide project slug and member-approved production policy slug |
 | `SIGNPATH_EXE_CONFIGURATION` and `SIGNPATH_MSI_CONFIGURATION` | Respective artifact configuration slugs |
 | `SIGNPATH_PUBLISHER` | Exact certificate subject as reported by Windows in `SignerCertificate.Subject` |
+
+Set the repository variable `WINDOWS_UPDATE_PUBLISHER` to that same approved subject for the unsigned build. The build embeds it in the installed updater. Before the first signing request the protected job checks it against `SIGNPATH_PUBLISHER`. When the Foundation accepts Crossglide, use the exact subject on its accepted policy’s certificate. Keep the build variable unset until a publisher is approved. The installed app reads its publisher from the compiled policy. Configure the signer separately for an explicitly built test fixture.
 
 ### Build and submit a candidate
 

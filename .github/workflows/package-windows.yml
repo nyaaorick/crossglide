@@ -82,6 +82,18 @@ jobs:
         timeout-minutes: 10
         shell: pwsh
         run: ./packaging/windows/verify.ps1
+      - name: Upgrade the installed tray through its signed MSI update entry point
+        timeout-minutes: 40
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          $other = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Other update fixture publisher' -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(1)
+          $public = Export-Certificate -Cert $other -FilePath "$env:RUNNER_TEMP\other-publisher.cer"
+          certutil.exe -addstore -f Root $public.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:CROSSGLIDE_OTHER_FIXTURE_THUMBPRINT = $other.Thumbprint
+          python -I packaging/windows/verify_installed_update.py
       - name: Build and recover two personal preview versions
         if: github.event_name == 'workflow_dispatch' && inputs.verify_personal_preview
         timeout-minutes: 35
