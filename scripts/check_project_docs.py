@@ -1,4 +1,4 @@
-"""Check the rendered project license against Cargo workspace metadata offline."""
+"""Check the rendered project license and local merge instructions offline."""
 
 import re
 import subprocess
@@ -9,6 +9,10 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from xml.etree.ElementTree import TreeBuilder
+
+
+GUIDE = Path("docs/CONTRIBUTING.md")
+GATE = "python3 scripts/local-ci.py --base origin/main"
 
 
 class RustdocHTML(HTMLParser):
@@ -36,7 +40,7 @@ class RustdocHTML(HTMLParser):
 def render(path):
     with tempfile.TemporaryDirectory() as directory:
         copy = Path(directory) / path.name
-        copy.write_text("% Project documentation\n" + path.read_text(encoding="utf-8"),
+        copy.write_text("% Project documentation\n\n" + path.read_text(encoding="utf-8"),
                         encoding="utf-8")
         subprocess.run(["rustdoc", "--markdown-no-toc", "-o", directory, copy], check=True)
         parser = RustdocHTML()
@@ -45,16 +49,53 @@ def render(path):
         return parser.tree.close()
 
 
+def links_to_file(readme, url, expected):
+    path = Path(unquote(url.path))
+    if url.scheme or url.netloc or url.query or path.anchor:
+        return False
+    target = readme.parent / path
+    return target.is_file() and target.resolve() == (readme.parent / expected).resolve()
+
+
 def links_to_license(readme, href):
     try:
         url = urlsplit(href)
     except ValueError:
         return False
-    path = Path(unquote(url.path))
-    if url.scheme or url.netloc or url.query or url.fragment or path.anchor:
-        return False
-    target = readme.parent / path
-    return target.is_file() and target.resolve() == (readme.parent / "LICENSE").resolve()
+    return not url.fragment and links_to_file(readme, url, "LICENSE")
+
+
+def check_merge_badge(readme, document):
+    links = [link for link in document.iter("a") for image in link.iter("img")
+             if image.get("alt") == "Local merge checks"]
+    field = "README.md: merge-check badge"
+    if len(links) != 1:
+        yield f"{field}: expected one linked Local merge checks badge"
+        return
+
+    href = links[0].get("href", "")
+    try:
+        url = urlsplit(href)
+    except ValueError:
+        url = None
+    if url is None or not links_to_file(readme, url, GUIDE):
+        yield f"{field} destination: expected {GUIDE.as_posix()}"
+        return
+
+    anchor = unquote(url.fragment)
+    in_section = False
+    for element in render(readme.parent / GUIDE).find("body").iter():
+        if element.tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+            if in_section:
+                break
+            in_section = element.get("id") == anchor
+        elif in_section and element.tag == "code":
+            if any(line.strip() == GATE for line in "".join(element.itertext()).splitlines()):
+                return
+    if in_section:
+        yield f"{field}: {href} must document `{GATE}`"
+    else:
+        yield f"{field} heading: {href} does not exist"
 
 
 def license_link(document):
@@ -81,6 +122,7 @@ def check():
 
     readme = Path("README.md")
     document = render(readme)
+    yield from check_merge_badge(readme, document)
     badges = [(link, image) for link in document.iter("a") for image in link.iter("img")
               if image.get("alt", "").startswith("License:")]
     if len(badges) != 1:

@@ -1,4 +1,4 @@
-"""Exercise published license fields through the ordinary lint recipe."""
+"""Exercise published project documentation through the ordinary lint recipe."""
 
 import shutil
 import subprocess
@@ -10,6 +10,8 @@ from textwrap import indent
 
 ROOT = Path(__file__).resolve().parents[1]
 README = "README.md"
+GUIDE = "docs/CONTRIBUTING.md"
+GATE = "python3 scripts/local-ci.py --base origin/main"
 AIRPLAY = "docs/airplay.md"
 
 
@@ -29,7 +31,7 @@ class ProjectDocsTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.copy = Path(temporary.name)
         for name in ["scripts/check_project_docs.py", "justfile", "Cargo.toml",
-                     "rust-toolchain.toml", "LICENSE", README, AIRPLAY]:
+                     "rust-toolchain.toml", "LICENSE", README, GUIDE, AIRPLAY]:
             target = self.copy / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
@@ -56,7 +58,11 @@ class ProjectDocsTests(unittest.TestCase):
             license_id = tomllib.load(source)["workspace"]["package"]["license"]
         image_id = license_id.replace("-", "--")
         license_link = f"[{license_id}](LICENSE)"
+        lines = (self.copy / README).read_text(encoding="utf-8").splitlines()
+        badge, = [line for line in lines if line.startswith("[![Local merge checks]")]
+        actions = "https://github.com/nyaaorick/crossglide/actions/workflows/ci.yml"
         cases = [
+            (README, badge, f"[![CI]({actions}/badge.svg)]({actions})", "merge-check badge"),
             (README, f"License: {license_id}", "License: GPL v2", "license badge label"),
             (README, f"license-{image_id}-blue.svg", "license-GPL--2.0-blue.svg",
              "license badge image URL"),
@@ -81,6 +87,39 @@ class ProjectDocsTests(unittest.TestCase):
                         path.write_text(original[:before] + example + published, encoding="utf-8")
                         self.lint(f"{name}: {field}" if stale else None)
             path.write_text(original, encoding="utf-8")
+
+    def test_merge_badge_destination(self):
+        fragment = "#before-you-open-a-pull-request"
+        heading = "## Before you open a pull request"
+        cases = [
+            (README, GUIDE + "#", "README.md#", " destination"),
+            (README, GUIDE + "#", "docs/missing.md#", " destination"),
+            (README, fragment, "#missing-heading", " heading"),
+            (README, fragment, "#contributing-to-crossglide", ""),
+            (GUIDE, f"`{GATE}`", "`just test`", ""),
+        ]
+        for _, example in examples(heading):
+            cases.append((GUIDE, heading, example + "## Pull requests", " heading"))
+        for name, old, new, field in cases:
+            with self.subTest(replacement=new):
+                path = self.copy / name
+                original = (ROOT / name).read_text(encoding="utf-8")
+                self.assertEqual(original.count(old), 1)
+                path.write_text(original.replace(old, new), encoding="utf-8")
+                try:
+                    self.lint("README.md: merge-check badge" + field)
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
+    def test_gate_command_in_shell_example(self):
+        path = self.copy / GUIDE
+        guide = path.read_text(encoding="utf-8")
+        paragraph, = [line for line in guide.splitlines() if f"`{GATE}`" in line]
+        example = f"```sh\n# Run the gate\n{GATE}\n```"
+        for block in [example, "1. Run the gate\n\n" + indent(example, "    ")]:
+            with self.subTest(block=block):
+                path.write_text(guide.replace(paragraph, block), encoding="utf-8")
+                self.lint()
 
 
 if __name__ == "__main__":
