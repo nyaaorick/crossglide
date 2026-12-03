@@ -111,3 +111,110 @@ python3 -B -m unittest discover -s packaging/windows -v
 ```
 
 The local service uses an ephemeral key and redistributable fixture bytes to drive the same request and acceptance phases. The tests exercise both approvals, timeouts, denials, wrong source, swapped artifacts and unexpected publishers. Windows Authenticode, WiX and administrative extraction run in the protected workflow. The separate Windows packaging workflow exercises the installed lifecycle with its runner-local certificate. Record enrollment, actual member decisions, native observations and the Foundation-signed digest in #44.
+
+## Prepare an installed Mac update
+
+The installed helper reads a Sparkle 2.9 signed RSS appcast. The signed app's
+`SUFeedURL`, `SUPublicEDKey` and `CrossglideUpdateChannel` select the feed,
+the raw base64 Ed25519 public key and the channel. The helper verifies the
+appcast before selecting a download, then verifies the exact ZIP length and
+Ed25519 enclosure signature before extracting it. The replacement must carry
+the same trust settings as the installed app. [Sparkle appcast and archive signing](https://sparkle-project.org/documentation/publishing/)
+
+| Source in the verified Release | Appcast entry |
+| --- | --- |
+| `updater-assets.json` version and Mac target | Numeric `sparkle:version`, `sparkle:os="macos"` and `sparkle:hardwareRequirements` of `arm64` for `aarch64-apple-darwin` or `x86_64` for `x86_64-apple-darwin` |
+| `Crossglide-VERSION-macos-ARCH.zip` with its approved SHA-256 | `enclosure` with the ZIP's byte length, `sparkle:edSignature` and URL under `https://github.com/nyaaorick/crossglide/releases/download/vVERSION/` |
+| Windows MSI | Consumed by the Windows installer path. The Mac feed contains only Mac enclosures. |
+
+The stable appcast URL is `https://github.com/nyaaorick/crossglide/releases/latest/download/appcast.xml`.
+Select the greatest matching stable version newer than the installed version.
+GitHub's latest-release URL requires a public release eligible for **Latest**.
+The existing draft/prerelease verification path is separate from enabling that
+stable feed.
+
+**Release handoff.** For an update-enabled Developer ID candidate, set the
+repository variable `MACOS_SPARKLE_PUBLIC_KEY` before building the ZIP. Keep
+the private Ed25519 PEM outside the repository and the installation. Use OpenSSL
+3 and the approved release checkout. With the same producer IDs, digests, mode,
+architecture and GitHub run environment used by `packaging/release/assets.py verify`,
+run the following against the downloaded handoff.
+
+```sh
+python3 packaging/release/assets.py verify target/release-assets
+python3 packaging/release/sparkle.py target/release-assets \
+  --key "$SIGNING_KEY" --output target/appcast.xml
+```
+
+Retain the ZIP digest, appcast, public key, version, target and smoke log with
+the matching release record. That record owns production signing and making
+`appcast.xml` available with the approved ZIP. Feed-enabled trays ignore background checks from an earlier personal-preview installation. The fixture workflow generates
+a disposable key on the download runner and signs its recovered fixture ZIP.
+For a locally built test tray, pass `--sparkle-public-key "$TEST_PUBLIC_KEY"
+--sparkle-test-feed /absolute/path/to/appcast.xml` to `packaging/macos/package.py`.
+Generate the appcast with `--fixture` from a fixture manifest and place the ZIP
+beside the XML. Test builds use ad-hoc bundle signing, a local file URL and the
+`test` channel. Packages built without a Sparkle key have no configured feed.
+
+**Install the helper.** Use native Python 3.11 or later and make OpenSSL 3
+available as `openssl` on a trusted PATH. From the reviewed checkout install
+these files outside the bundle so the helper can survive a restart.
+
+```sh
+helper="$HOME/Library/Application Support/Crossglide Updates"
+install -d -m 700 "$helper"
+install -m 644 packaging/macos/sparkle_{feed,update}.py \
+  packaging/preview/macos/{build,preview}.py packaging/preview/trust/preview_source.py "$helper/"
+app="$HOME/Applications/Crossglide.app"
+python3 -I "$helper/sparkle_update.py" --app "$app" prepare
+```
+
+Use `Crossglide Test Updates` for a test installation. Either channel accepts
+the installed path above or `/Applications/Crossglide.app`. The user running
+the helper needs write access to the Applications directory containing the app.
+
+| Stage | Caller behavior |
+| --- | --- |
+| `prepare` | The tray may stay open. Exit 0 means no eligible update, 10 means a staged update, and 1 signals failure. |
+| `apply-from-tray PID` | Read `ready\n` after preflight validates the stage and checks the requesting PID owns the installed executable and tray lock. At safe exit, write `apply\n`, flush, and quit. Closing stdin before granting permission keeps the stage for later. |
+| `apply-on-exit` | After the installed tray exits, run the helper with this command to revalidate and apply the stage. A busy installation keeps the stage. |
+| `recover` | After an interruption, run with the original app path to cancel a prepared update, restore an uncommitted exchange, or finish cleanup. If the interrupted candidate is still running, quit it safely first. |
+
+The transaction exchanges bundles at the installed path. Before committing the
+version and deleting the backup, it waits for the launched PID, executable,
+tray lock and launch-specific input-agent readiness signal. A failed startup
+restores and relaunches the previous bundle. The helper keeps its journal
+outside the bundle and leaves the login target, settings and pairing files at
+their installed locations. [Mac readiness regression and rollback record](personal-preview-macos-evidence.md#gpui-adapter-and-startup-readiness-62)
+
+### Repeat the upgrade and recovery checks
+
+Run these Linux checks after changes to the updater, appcast, or Mac package.
+
+```sh
+python3 -B -m unittest discover -s packaging/macos -p 'test_sparkle*.py' -v
+python3 -B -m unittest discover -s packaging/release -v
+python3 -B -m unittest discover -s packaging/preview/macos -p test_busy_apply.py -v
+```
+
+The installed Linux fixture starts two versioned processes from the same
+`Crossglide.app/Contents/MacOS/crossglide` path. It uses real Ed25519 signatures,
+file locks, a UDP bind and an atomic directory exchange. It checks the running
+version, executable path, pairing files, configuration, input preferences and
+login plist. A candidate that acquires the tray lock and fails its UDP bind
+must roll back before the working version can be staged and started again.
+
+For native evidence, dispatch the Mac package workflow directly or run these
+commands in a logged-in Mac graphical session. The smoke builds the next patch
+version from a temporary copy of the checkout, adds disposable trust to both
+test versions and exercises the installed trays in isolated homes. The workflow
+retains the log as `Crossglide-Sparkle-smoke-RUN_ATTEMPT`.
+
+```sh
+python3 -B packaging/macos/package.py
+python3 -B packaging/macos/run_sparkle_smoke.py target/package-macos/Crossglide-*.zip
+```
+
+This change was verified on Linux. Native code signing, Gatekeeper assessment,
+GPUI restart, paired reconnection and LaunchAgent startup were skipped on this
+host. Record those observations against the exact package when a Mac is available.

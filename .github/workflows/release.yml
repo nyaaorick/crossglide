@@ -217,6 +217,13 @@ jobs:
           merge-multiple: true
           path: target/release-assets
       - run: python3 packaging/release/assets.py verify
+      - name: Sign the downloaded fixture ZIP for a local Sparkle feed
+        if: inputs.distribution == 'fixture'
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/sparkle-fixture.pem"
+          openssl genpkey -algorithm Ed25519 -out "$key"
+          python3 -B packaging/release/sparkle.py target/release-assets --fixture --key "$key" --output target/release-assets/appcast.xml
 
   publish:
     needs: [source, mac, windows, receive, download]

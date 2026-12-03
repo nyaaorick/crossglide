@@ -1,5 +1,6 @@
 """Exercise the combined caller on Linux with isolated producer and download directories."""
 
+import base64
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "packaging/macos"))
 from handoff import recover
+import sparkle_feed
 
 
 def yaml(path):
@@ -150,6 +152,21 @@ class ReleaseCaller(unittest.TestCase):
         self.assertEqual([item["artifact_id"] for item in record["assets"]], ["271", "272"])
         self.assertEqual([item["target"] for item in record["assets"]],
                          ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"])
+        # Consume the same Mac bytes that survived the encrypted handoff and download.
+        sign_feed = next(s for s in steps if "release/sparkle.py" in s.get("run", ""))
+        self.assertEqual(sign_feed["if"], "inputs.distribution == 'fixture'")
+        self.env["RUNNER_TEMP"] = str(self.work)
+        self.shell(sign_feed)
+        public = subprocess.check_output(["openssl", "pkey", "-pubout", "-outform", "DER",
+                                          "-in", self.work / "sparkle-fixture.pem"])
+        key = base64.b64encode(public[-32:]).decode()
+        appcast = self.stage / "appcast.xml"
+        candidate = sparkle_feed.select(appcast.as_uri(), key, "0.0.0", "arm64", fixture=True)
+        self.assertEqual(candidate.version, self.version)
+        local_zip = self.work / "verified.zip"
+        sparkle_feed.download(candidate, key, local_zip, fixture=True)
+        self.assertEqual(hashlib.sha256(local_zip.read_bytes()).hexdigest(), self.env["MAC_SHA256"])
+        appcast.unlink()
         msi = self.stage / record["assets"][1]["file"]
         msi.write_bytes(b"replacement")
         self.assertNotEqual(self.shell(verify, False).returncode, 0)

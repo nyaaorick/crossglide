@@ -125,7 +125,8 @@ class SignedFeed(unittest.TestCase):
             msi.write_bytes(b"MSI fixture")
             archive = directory / filename
             for channel in ("test", "stable"):
-                info = dict(SUPublicEDKey=self.pin, SUFeedURL=feed.STABLE_FEED, CrossglideUpdateChannel=channel)
+                info = dict(SUPublicEDKey=self.pin, SUFeedURL=feed.STABLE_FEED,
+                            CrossglideUpdateChannel=channel, SURequireSignedFeed=True)
                 with zipfile.ZipFile(archive, "w") as bundle:
                     bundle.writestr("Crossglide.app/Contents/Info.plist", plistlib.dumps(info))
                 with patch.dict(os.environ, MAC_SHA256=self.digest(archive), WINDOWS_SHA256=self.digest(msi)):

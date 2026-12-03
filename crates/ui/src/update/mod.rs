@@ -26,6 +26,16 @@ impl Installation {
         let exe = std::env::current_exe().ok()?;
         #[cfg(target_os = "macos")]
         {
+            use objc2_foundation::{NSBundle, NSString};
+
+            // A feed-enabled installation must never stage a personal source build,
+            // including when the user previously enabled the preview helper.
+            if NSBundle::mainBundle()
+                .objectForInfoDictionaryKey(&NSString::from_str("CrossglideUpdateChannel"))
+                .is_some()
+            {
+                return None;
+            }
             let home = dirs::home_dir()?;
             let app = exe.ancestors().nth(3)?;
             if exe != app.join("Contents/MacOS/crossglide")

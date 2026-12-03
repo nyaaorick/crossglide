@@ -37,6 +37,8 @@ class Update(preview.Transaction):
         channel = "test" if self.fixture else "stable"
         if settings.get("CrossglideUpdateChannel") != channel:
             raise ValueError(f"Expected a {channel} channel installation")
+        if settings.get("SURequireSignedFeed") is not True:
+            raise ValueError("Expected a signed Sparkle feed")
         url = settings["SUFeedURL"]
         if not self.fixture and url != sparkle_feed.STABLE_FEED:
             raise ValueError("Unexpected stable feed URL")

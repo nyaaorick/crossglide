@@ -172,7 +172,8 @@ class Transaction:
         except Exception:
             self.clear()
             raise
-        print(f"Prepared {version} for {self.app}")
+        source = f" at {self.record['commit']}" if "commit" in self.record else ""
+        print(f"Prepared {version}{source} for {self.app}")
 
     def verify_old(self, app):
         if (app.stat().st_ino != self.record["old_inode"]

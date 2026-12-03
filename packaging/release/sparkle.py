@@ -40,19 +40,21 @@ def verify_stable_pin(archive, pin):
     with zipfile.ZipFile(archive) as bundle:
         info = plistlib.loads(bundle.read("Crossglide.app/Contents/Info.plist"))
     if (info.get("SUPublicEDKey") != pin or info.get("SUFeedURL") != feed.STABLE_FEED
-            or info.get("CrossglideUpdateChannel") != "stable"):
+            or info.get("CrossglideUpdateChannel") != "stable" or info.get("SURequireSignedFeed") is not True):
         raise ValueError("Release ZIP must pin this signing key and stable feed")
 
 
 def generate(directory, key, output, *, fixture=False):
-    record = json.loads((directory / "updater-assets.json").read_bytes())
+    if fixture:
+        record = json.loads((directory / "updater-assets.json").read_bytes())
+    else:
+        # Use the producer receipts as signing authority throughout the operation.
+        record = assets.manifest()
+        assets.verify(directory, record)
     if record["distribution"] != ("fixture" if fixture else "candidate"):
         raise ValueError("Release distribution differs from the requested feed")
     if record["repository"] != "nyaaorick/crossglide":
         raise ValueError("Unexpected release repository")
-    if not fixture:
-        # Bind signing to the verified producer IDs, digests, commit and run.
-        assets.verify(directory, assets.manifest())
     version = record["version"]
     feed.version_tuple(version)
     ET.register_namespace("sparkle", feed.NAMESPACE)
