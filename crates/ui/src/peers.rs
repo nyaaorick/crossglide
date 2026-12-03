@@ -142,9 +142,9 @@ impl Agent {
                 {
                     *server = None;
                 }
-                let message = format!("Requested a LAN connection to {}.", peer.name);
                 self.status().select_lan_peer(peer);
-                message
+                self.peer_notice = None;
+                return;
             }
         };
         self.peer_notice = Some((Instant::now() + Duration::from_secs(6), message));
