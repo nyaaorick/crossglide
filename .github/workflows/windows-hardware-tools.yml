@@ -46,7 +46,7 @@ jobs:
               data = exe.read_bytes()
               pos = int.from_bytes(data[60:64], 'little')
               assert data[pos:pos+6] == b'PE\0\0\x64\x86' and driver not in data
-          version = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version']
+          version = tomllib.loads(Path('Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']['version']
           output = Path('target') / f'Crossglide-{version}-windows-x86_64-tools.zip'
           with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as bundle:
               for path in sorted(stage.iterdir()):
