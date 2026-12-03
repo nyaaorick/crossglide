@@ -1,0 +1,47 @@
+name: Verify a Windows distribution handoff
+description: Download the producing artifact by ID and compare its bytes with the reviewed manifest
+inputs:
+  artifact_id:
+    required: true
+    description: Artifact ID returned by the producing job
+  sha256:
+    required: true
+    description: Producing MSI digest
+  manifest_sha256:
+    required: true
+    description: Producing manifest digest
+  mode:
+    required: true
+    description: Candidate or fixture
+outputs:
+  file:
+    description: Verified MSI basename
+    value: ${{ steps.verify.outputs.file }}
+  version:
+    description: Verified Cargo version
+    value: ${{ steps.verify.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact_id }}
+      run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+    - uses: actions/download-artifact@v4
+      with:
+        artifact-ids: ${{ inputs.artifact_id }}
+        merge-multiple: true
+        path: target/download-windows
+    - id: verify
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        ARTIFACT_ID: ${{ inputs.artifact_id }}
+        PRODUCER_SHA256: ${{ inputs.sha256 }}
+        PRODUCER_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+      run: |
+        if [[ "$MODE" == candidate ]]; then
+          DISTRIBUTION_APPROVAL=$(bash packaging/release/windows/approval.sh)
+          export DISTRIBUTION_APPROVAL
+        fi
+        python3 packaging/release/windows/gate.py verify --stage target/download-windows --mode "$MODE"

@@ -76,7 +76,8 @@ def read_record(stage, mode):
             raise ValueError(f"Expected a regular file: {path}")
     record.update(sha256=digest(msi), manifest_sha256=digest(manifest))
     data = json.loads(manifest.read_bytes())
-    require_fields(data, {key: record[key] for key in ("commit", "version", "target", "file", "sha256")},
+    require_fields(data, {key: record[key] for key in ("repository", "commit", "version", "target",
+                                                                  "file", "run_id", "run_attempt", "sha256")},
                    "Package manifest")
     require_fields(data, {"architecture": "x86_64"}, "Package manifest")
     if checksum.read_bytes() != f"{record['sha256']}  {msi.name}\n".encode():

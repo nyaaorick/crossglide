@@ -112,7 +112,7 @@ class WindowsHandoff(unittest.TestCase):
 
     def test_stale_fixture_and_extra_metadata(self):
         self.env["GITHUB_RUN_ATTEMPT"] = "2"
-        self.run_gate("select", error="explicitly redistributable fixture")
+        self.run_gate("select", error="differs in run_attempt")
         self.env["GITHUB_RUN_ATTEMPT"] = "1"
         (self.stage / "unreviewed.json").touch()
         self.run_gate("select", error="unreviewed.json")

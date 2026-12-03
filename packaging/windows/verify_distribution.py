@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -53,6 +54,9 @@ def audit(manifest_file, installed, driver, native):
     result["cargo_packages"] = licenses
     result["rustc"] = subprocess.check_output(["rustc", "-vV"], encoding="utf-8").strip()
     result["cargo_lock_sha256"] = digest(ROOT / "Cargo.lock")
+    if "GITHUB_RUN_ID" in os.environ:
+        manifest.update(repository=os.environ["GITHUB_REPOSITORY"], run_id=os.environ["GITHUB_RUN_ID"],
+                        run_attempt=os.environ["GITHUB_RUN_ATTEMPT"])
     manifest["audit"] = result
     manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
