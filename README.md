@@ -56,7 +56,7 @@ You need a **MacBook** and a **Windows 11 PC** on the same LAN or connected thro
 1. Install [Rust](https://rustup.rs), [`just`](https://github.com/casey/just), CMake and git. On Windows also install the Visual Studio C++ Build Tools (Rust's installer offers them).
 2. `git clone https://github.com/nyaaorick/crossglide.git && cd crossglide`
 3. Run `just dev fingerprint` and note this machine's fingerprint.
-4. Run `just dev` once. It writes a commented `agent.toml` and stops. In each one, set `peer_fingerprint` to the *other* machine's fingerprint. Leave `server` empty for automatic LAN discovery (UDP ports 24800 and 24801). To connect across networks, [set the PC’s destination to the Mac’s Tailscale address](docs/lan-discovery.md).
+4. Run `just dev` once. It writes a commented `agent.toml` and starts LAN discovery. Press Ctrl+C. In each file, set `peer_fingerprint` to the *other* machine's fingerprint. Leave `server` empty for automatic LAN discovery (UDP ports 24800 and 24801). To connect across networks, [set the PC’s destination to the Mac’s Tailscale address](docs/lan-discovery.md).
 
 **Then start the tray app**
 

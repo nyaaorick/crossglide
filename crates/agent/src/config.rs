@@ -4,7 +4,7 @@ use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use crossglide_touch::edge::Edge;
 use crossglide_touch::keymap::{CommandKey, Hotkey};
 use serde::Deserialize;
@@ -79,19 +79,18 @@ pub fn default_dir() -> Result<PathBuf> {
 }
 
 impl Config {
-    /// Reads `path`. If it doesn't exist, writes a template there first and returns `None`.
-    pub fn load_or_init(path: &Path) -> Result<Option<Self>> {
+    /// Reads `path`, creating the initial unpaired configuration on first run.
+    pub fn load_or_init(path: &Path) -> Result<Self> {
         if !path.exists() {
             if let Some(dir) = path.parent() {
                 fs::create_dir_all(dir)?;
             }
             fs::write(path, template(default_role()))
                 .with_context(|| format!("can't write {}", path.display()))?;
-            return Ok(None);
         }
         let text =
             fs::read_to_string(path).with_context(|| format!("can't read {}", path.display()))?;
-        Ok(Some(toml::from_str(&text)?))
+        Ok(toml::from_str(&text)?)
     }
 
     pub fn mode(&self) -> Result<Mode> {
@@ -120,15 +119,14 @@ impl Config {
         }))
     }
 
-    pub fn peer_fingerprint(&self) -> Result<Fingerprint> {
+    /// A blank pin allows discovery while the owner pairs the two installations.
+    pub fn peer_fingerprint(&self) -> Result<Option<Fingerprint>> {
         if self.peer_fingerprint.trim().is_empty() {
-            bail!(
-                "set `peer_fingerprint` to the other machine's fingerprint \
-                 (run `just dev fingerprint` there)"
-            );
+            return Ok(None);
         }
         self.peer_fingerprint
             .parse()
+            .map(Some)
             .context("`peer_fingerprint` isn't a valid fingerprint")
     }
 }
@@ -190,12 +188,17 @@ mod tests {
     }
 
     #[test]
-    fn templates_parse_and_ask_for_the_missing_values() {
+    fn templates_start_unpaired_and_reject_an_invalid_pin() {
         let listen = parse(&template(Role::Listen));
         assert_eq!(listen.role, Role::Listen);
         assert_eq!(listen.port, DEFAULT_PORT);
         assert!(matches!(listen.mode().unwrap(), Mode::Listen(a) if a.port() == DEFAULT_PORT));
-        assert!(listen.peer_fingerprint().is_err());
+        assert_eq!(listen.peer_fingerprint().unwrap(), None);
+        assert!(
+            parse("role = \"listen\"\npeer_fingerprint = \"oops\"")
+                .peer_fingerprint()
+                .is_err()
+        );
 
         let connect = parse(&template(Role::Connect));
         assert!(matches!(
@@ -219,7 +222,10 @@ mod tests {
             }
             Mode::Listen(_) => panic!("expected connect"),
         }
-        assert!(config.peer_fingerprint().is_ok());
+        assert_eq!(
+            config.peer_fingerprint().unwrap(),
+            Some(Fingerprint::from_bytes([0xab; 32]))
+        );
     }
 
     #[test]
@@ -260,8 +266,9 @@ mod tests {
     fn missing_file_gets_a_template() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub").join(FILE);
-        assert!(Config::load_or_init(&path).unwrap().is_none());
-        let config = Config::load_or_init(&path).unwrap().unwrap();
+        let config = Config::load_or_init(&path).unwrap();
+        assert!(path.is_file());
+        assert_eq!(config.peer_fingerprint().unwrap(), None);
         assert_eq!(config.role, default_role());
     }
 }
