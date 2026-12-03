@@ -2,14 +2,19 @@
 //! macOS 登录时启动安装包中的程序。源码构建使用配置目录中的调试副本。
 //! Windows 优先启动 MSI 登记的程序，缺少安装版时使用当前程序。
 
+#[cfg(any(windows, target_os = "macos", test))]
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+#[cfg(any(windows, target_os = "macos"))]
+use anyhow::Context;
+#[cfg(any(windows, target_os = "macos", test))]
+use anyhow::Result;
 
 pub fn supported() -> bool {
     cfg!(any(windows, target_os = "macos"))
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 fn exe() -> Result<PathBuf> {
     std::env::current_exe().context("can't find this program's path")
 }
