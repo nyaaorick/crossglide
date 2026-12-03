@@ -90,7 +90,44 @@ def connect(address, port):
         return f"{ip}:{source_port}"
 
 
-def check_tray(exe, env, config, state, browse, index):
+def click_menu(pid, label):
+    # Scope System Events to the instance running in the temporary home.
+    script = f'''tell application "System Events"
+        tell (first application process whose unix id is {pid})
+            set statusItem to first menu bar item of last menu bar
+            click statusItem
+            repeat 80 times
+                if exists menu item "{label}" of menu 1 of statusItem then
+                    set entry to menu item "{label}" of menu 1 of statusItem
+                    if enabled of entry then
+                        click entry
+                        return
+                    end if
+                end if
+                delay 0.1
+            end repeat
+            error "Menu item unavailable: {label}"
+        end tell
+    end tell'''
+    output("/usr/bin/osascript", "-e", script)
+
+
+def require_no_listeners(pid):
+    listeners = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid),
+                                "-iTCP", "-sTCP:LISTEN"], capture_output=True,
+                               text=True, timeout=TIMEOUT)
+    require(listeners.returncode == 1 and not listeners.stdout and not listeners.stderr,
+            f"Expected no tray TCP listener: {listeners.stdout}{listeners.stderr}")
+
+
+def check_rebind(port):
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(("", port))
+        probe.listen()
+
+
+def check_tray(exe, env, config, state, browse, index, address, tray_menu):
     with running([exe], env) as (tray, tray_output, _):
         def holds_lock():
             tray_output()
@@ -102,12 +139,54 @@ def check_tray(exe, env, config, state, browse, index):
         tray_output()
         require(not state.exists(), "Default tray startup created AirPlay state")
         require(not browse_events(browse(), index), f"Crossglide already advertised on interface {index}")
-        listeners = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(tray.pid),
-                                    "-iTCP", "-sTCP:LISTEN"], capture_output=True,
-                                   text=True, timeout=TIMEOUT)
-        require(listeners.returncode == 1 and not listeners.stdout and not listeners.stderr,
-                f"Expected no default tray TCP listener: {listeners.stdout}{listeners.stderr}")
-    print("Default tray startup held its lock with discovery off", flush=True)
+        require_no_listeners(tray.pid)
+        print("Default tray startup held its lock with discovery off", flush=True)
+
+        if not tray_menu:
+            return []
+
+        def log():
+            tray_output()
+            return (config / "agent.log").read_text()
+
+        state.mkdir()
+        identity = state / "device-id"
+        identity.write_bytes(b"")
+        click_menu(tray.pid, "Start AirPlay receiver")
+        wait_for("the tray to report startup failure", lambda:
+                 "AirPlay receiver failed: invalid device ID length" in log())
+        require_no_listeners(tray.pid)
+        require(not browse_events(browse(), index), "Failed tray startup advertised a receiver")
+        identity.unlink()
+
+        click_menu(tray.pid, "Start AirPlay receiver")
+        ready = wait_for("the tray to report its listening port", lambda:
+                         re.search(r"AirPlay receiver listening on TCP (\d+)", log()))
+        port = int(ready[1])
+        expected = [("Add", "Crossglide")]
+        wait_for("tray announcement", lambda: browse_events(browse(), index) == expected)
+        owners = output("/usr/sbin/lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN")
+        require(owners == str(tray.pid), f"Unexpected listening PID(s): {owners}")
+
+        panel_query = ('tell application "System Events" to tell '
+                       f'(first application process whose unix id is {tray.pid}) '
+                       'to return exists window "Crossglide Connection"')
+        require(output("/usr/bin/osascript", "-e", panel_query) == "false",
+                "Connection panel was already open")
+        click_menu(tray.pid, "Open connection panel")
+        wait_for("connection panel while accept is pending", lambda:
+                 output("/usr/bin/osascript", "-e", panel_query) == "true")
+
+        peer = connect(address, port)
+        wait_for(f"tray receiver to accept {peer}", lambda: f"AirPlay receiver accepted {peer}" in log())
+        click_menu(tray.pid, "Stop AirPlay receiver")
+        wait_for("the tray to report stop completion", lambda: "AirPlay receiver stopped" in log())
+        expected.append(("Rmv", "Crossglide"))
+        wait_for("tray withdrawal", lambda: browse_events(browse(), index) == expected)
+        check_rebind(port)
+        print(f"Tray PID {tray.pid} recovered from invalid identity, opened the connection panel "
+              f"while listening, accepted {peer}, withdrew, and released port {port}", flush=True)
+        return expected
 
 
 def resolve(dns, env, state, index, port, device, address):
@@ -139,7 +218,7 @@ def stop_receiver(receiver, errors, stop, address, port):
     return code
 
 
-def verify(app, home):
+def verify(app, home, tray_menu):
     exe = app / "Contents/MacOS/crossglide"
     output("/usr/bin/codesign", "--verify", "--strict", app)
     require(output("/usr/bin/lipo", "-archs", exe) == "arm64", "Expected the arm64 executable")
@@ -151,8 +230,7 @@ def verify(app, home):
     print(f"Checking {exe} on {device} (interface {index}, {address})", flush=True)
     with running([*dns, "-B", SERVICE, "local."], env) as (_, browse, _):
         wait_for("Bonjour browser startup", lambda: "...STARTING..." in browse())
-        check_tray(exe, env, config, state, browse, index)
-        expected = []
+        expected = check_tray(exe, env, config, state, browse, index, address, tray_menu)
         previous_id = None
         for stop in ("SIGINT", "SIGTERM", "broken pipe"):
             with running([exe, "airplay", "start", state], env) as (receiver, log, errors):
@@ -179,10 +257,7 @@ def verify(app, home):
                 code = stop_receiver(receiver, errors, stop, address, port)
                 expected.append(("Rmv", "Crossglide"))
                 wait_for(f"withdrawal on {device}", lambda: browse_events(browse(), index) == expected)
-                with socket.socket() as probe:
-                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                    probe.bind(("", port))
-                    probe.listen()
+                check_rebind(port)
                 print(f"{identity} at {host}:{port}, PID {receiver.pid} accepted {peer}. "
                       f"{stop} exited {code}, withdrew, and released port {port}", flush=True)
 
@@ -190,7 +265,10 @@ def verify(app, home):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path, help="verified release ZIP or extracted Crossglide.app")
-    package = parser.parse_args().package.resolve()
+    parser.add_argument("--tray-menu", action="store_true",
+                        help="exercise the menu in a graphical session with Accessibility access")
+    args = parser.parse_args()
+    package = args.package.resolve()
     require(platform.system() == "Darwin", "Run this check on the current Mac")
     with tempfile.TemporaryDirectory(prefix="crossglide-airplay-") as work:
         home = Path(work) / "home"
@@ -201,7 +279,7 @@ def main():
                            check=True, timeout=60)
         else:
             app = package
-        verify(app, home)
+        verify(app, home, args.tray_menu)
 
 
 if __name__ == "__main__":

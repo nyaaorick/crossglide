@@ -1,6 +1,8 @@
 # AirPlay discovery on macOS
 
-Opening Crossglide normally leaves discovery off. With Crossglide installed in Applications, run this command in Terminal to publish a receiver:
+Opening Crossglide leaves discovery off. Choose **Start AirPlay receiver** in the Mac menu. Once Bonjour confirms registration, the action changes to **Stop AirPlay receiver**. The tray logs its listening port and each accepted TCP peer in `agent.log` (choose **Open log**). Stop withdraws the service and releases the port. If startup fails, check the log, correct the cause, and choose **Start AirPlay receiver** again.
+
+To run discovery from Terminal with Crossglide installed in Applications, use the foreground command below.
 
 ```sh
 /Applications/Crossglide.app/Contents/MacOS/crossglide airplay start
@@ -10,11 +12,11 @@ The installed executable runs the receiver in the foreground. It requires neithe
 
 Start allocates a free IPv4 TCP port and announces one `Crossglide._airplay._tcp.local.` service. The TXT record contains the persisted six-byte `deviceid` and `features=0x0`. The command prints each accepted peer's address and closes the stream. Press Ctrl+C to stop. On Unix, SIGTERM also withdraws the service. Restart with the same state directory to retain the device ID.
 
-## What the tray can use
+## Receiver ownership
 
 | Component | Interface and ownership |
 | --- | --- |
-| Crossglide (`0BSD`) | A tray can hold a default, inactive `Receiver`. On a Tokio runtime, `start(dir).await` locks the directory, creates or loads the ID and waits for LAN registration. A second start on the same instance returns the active port. The directory lock excludes another process until teardown finishes. |
+| Crossglide (`0BSD`) | The Mac tray starts one receiver thread on the first request. Its current-thread Tokio runtime polls the same `Receiver` across starts, accepts and stops. `MacTray` applies completion events on the GPUI thread. On a Tokio runtime, `start(dir).await` locks the directory, creates or loads the ID and waits for LAN registration. A second start on the same instance returns the active port. The directory lock excludes another process until teardown finishes. |
 | [Tokio 1.54.1](https://docs.rs/tokio/1.54.1/tokio/net/struct.TcpListener.html) (MIT) | `TcpListener::bind` opens the socket in the caller's process. `Receiver::accept` returns the stream and peer address from `TcpListener::accept`. Dropping the listener releases the port. |
 | macOS Bonjour (system daemon 3111.40.45 on the test Mac) | The Rust process calls the system DNS-SD API in `libSystem`. The SDK's `dns_sd.h` (API 2881060004) carries Apple's three-clause BSD notice. `DNSServiceRegister` uses an explicit LAN interface index and the system hostname. `DNSServiceRefSockFD` and `DNSServiceProcessResult` deliver the registration reply. Startup requires success on every selected interface. Dropping each owned reference calls `DNSServiceRefDeallocate` to withdraw it, including during rollback. |
 | [if-addrs 0.15.0](https://docs.rs/if-addrs/0.15.0/if_addrs/fn.get_if_addrs.html) (MIT option of `MIT OR BSD-3-Clause`) | On macOS, `get_if_addrs` supplies the indices of active IPv4 interfaces, excluding loopback and point-to-point links. Startup fails if none qualify. |
@@ -23,6 +25,18 @@ Start allocates a free IPv4 TCP port and announces one `Crossglide._airplay._tcp
 Discovery supplies the address and port at which a sender can open a connection. A future pairing handler must take the accepted stream, handle the system's pairing setup and verification exchanges, persist the pairing keys and authorize the session before delivering media. The device ID is a discovery identifier. The current entry point has no pairing handler, key store or media decoder. It publishes neither pairing flags nor a public key, and registers no audio service. The agent's fingerprint-based UDP discovery is independent of this listener.
 
 The screened versions of `cidermill-airplay` (0.2.8), `rairplay` (1.0.0), `rust-airplay` (0.3.2) and `shairplay` (0.13.0) are excluded from the delivery dependencies.
+
+## Tray lifecycle verification on Linux
+
+For personal/v0.1.6, the Linux runner exercised the request and completion handlers used by the Mac menu with the in-process receiver and the Linux multicast publisher:
+
+```sh
+cargo test --locked -p crossglide-ui tray_receiver_lifecycle -- --ignored
+```
+
+The control started off. An empty `device-id` caused startup to fail, returned the action to **Start AirPlay receiver**, and released the state directory lock. After removing that file, the same control started successfully and reported the address of a loopback TCP client. The headless event queue dispatched a panel input-switch request both after the failure and while the receiver waited for the client. In each case the panel handler delivered the requested target to the test callback. Stop completed with the next accept pending. A new wildcard listener bound the released port. The check also restarted the receiver, requested tray shutdown while listening, and rebound that port.
+
+The native menu click, visible GPUI panel and macOS Bonjour observations for this change were skipped on the Linux runner. The packaged Mac check below covers those observations. Native Screen Mirroring selection belongs to #28, and authorization and video belong to #12.
 
 ## Installed app test on the current Mac
 
@@ -35,6 +49,14 @@ python3 packaging/macos/verify_airplay.py target/package-macos/Crossglide-0.1.0-
 The check launches the bundled executable with a temporary home and a system-only PATH. It waits for the ordinary tray to hold its lock and checks for AirPlay state, TCP listeners and Bonjour announcements. It then starts the installed receiver three times using the same state directory. On the first active physical IPv4 interface, it checks the service count, resolves the hostname, port and TXT identity, checks the listening PID and connects to the resolved LAN address. The receiver must report the probe's source address and port.
 
 Each run prints the identity, endpoint, PID, accepted peer and exit status after Bonjour withdrawal and a successful wildcard rebind. The third run closes the stdout reader and makes another connection to trigger the broken-pipe failure. Run this multicast check explicitly on the publishing Mac. Issue #28 covers selection in Control Center.
+
+To include the Mac menu in this check, run it in a graphical session with Accessibility and Automation access for System Events:
+
+```sh
+python3 packaging/macos/verify_airplay.py --tray-menu target/package-macos/Crossglide-0.1.0-macos-arm64.zip
+```
+
+The check writes an invalid device ID in the isolated home and clicks **Start AirPlay receiver**. It checks the logged failure and the absence of a listener and announcement, removes the invalid ID, and retries from the same menu. While the tray is waiting to accept, the check opens **Crossglide Connection** and observes its window before making a TCP connection. It matches the listener to the tray PID and the accepted address to the client. After clicking Stop it waits for Bonjour removal and rebinds the port.
 
 ### Earlier installed app observations
 

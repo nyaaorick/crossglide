@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 
-use super::{Agent, REFRESH, Tray, View, hint::HintWindow, update, view};
+use super::{Agent, REFRESH, Tray, View, airplay, hint::HintWindow, update, view};
 
 use super::panel::{
     InputState, PanelStatus, PanelWindows, action_label, activate_or_open_panel, refresh_panel,
@@ -270,6 +270,8 @@ impl PanelWindows for App {
 struct MacTray {
     agent: Agent,
     tray: Tray,
+    airplay: airplay::Control,
+    events: mpsc::UnboundedSender<Event>,
     dir: PathBuf,
     ready_file: Option<PathBuf>,
     owner: watch::Receiver<InputOwner>,
@@ -353,9 +355,21 @@ impl MacTray {
         self.refresh(cx);
     }
 
+    fn show_airplay(&self) {
+        let (label, enabled) = self.airplay.menu();
+        self.tray.airplay.set_text(label);
+        self.tray.airplay.set_enabled(enabled);
+    }
+
     fn menu(&mut self, menu: MenuEvent, cx: &mut App) {
         if menu.id == *self.tray.panel.id() {
             self.open_panel(cx);
+        } else if menu.id == *self.tray.airplay.id() {
+            let events = self.events.clone();
+            self.airplay.toggle(self.dir.join("airplay"), move |event| {
+                let _ = events.send(Event::AirPlay(event));
+            });
+            self.show_airplay();
         } else if let Some(target) = self.tray.input.target(&menu) {
             self.request(target, cx);
         } else if menu.id == *self.tray.quit.id() {
@@ -370,6 +384,7 @@ impl MacTray {
 enum Event {
     Menu(MenuEvent),
     Hint(Option<Hint>),
+    AirPlay(airplay::Event),
 }
 
 pub(super) fn run(mut agent: Agent, dir: PathBuf) {
@@ -391,6 +406,7 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
         MenuEvent::set_event_handler(Some(move |menu| {
             let _ = menu_sender.send(Event::Menu(menu));
         }));
+        let tray_events = sender.clone();
         touch::on_hint(move |hint| {
             let _ = sender.send(Event::Hint(hint));
         });
@@ -399,6 +415,8 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
         let mut state = MacTray {
             agent,
             tray,
+            events: tray_events,
+            airplay: airplay::Control::default(),
             dir,
             ready_file: std::env::var_os("CROSSGLIDE_PREVIEW_READY").map(PathBuf::from),
             owner: touch::subscribe_owner(),
@@ -411,8 +429,9 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
         cx.set_global(state);
         cx.on_app_quit(|cx| {
             tracing::info!("quitting");
-            cx.global_mut::<MacTray>().agent.stop();
-            std::future::ready(())
+            let state = cx.global_mut::<MacTray>();
+            state.agent.stop();
+            state.airplay.shutdown()
         })
         .detach();
 
@@ -421,6 +440,10 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
                 if cx
                     .update_global::<MacTray, _>(|state, cx| match event {
                         Event::Menu(menu) => state.menu(menu, cx),
+                        Event::AirPlay(event) => {
+                            state.airplay.complete(event);
+                            state.show_airplay();
+                        }
                         Event::Hint(hint) => state.hint.set(hint),
                     })
                     .is_err()
