@@ -25,8 +25,9 @@ tray:
 test:
     cargo test --workspace
 
-# Check formatting and clippy warnings
+# Check project documentation, Rust formatting and clippy warnings
 lint:
+    {{if os() == "windows" { "python" } else { "python3" }}} scripts/check_project_docs.py
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
 
