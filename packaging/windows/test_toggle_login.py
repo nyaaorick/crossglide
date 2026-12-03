@@ -16,8 +16,8 @@ class SelectLoginTests(unittest.TestCase):
             "pywinauto", "pywinauto.win32functions", "pywinauto.win32structures",
         )}
         with patch.dict(sys.modules, modules):
-            helper = runpy.run_path(str(Path(__file__).with_name("toggle-login.py")))
-        self.select_login = helper["select_login"]
+            helper = runpy.run_path(str(Path(__file__).with_name("tray_menu.py")))
+        self.select_item = helper["select_item"]
         self.popup, self.tray, self.thread, self.pid, self.hmenu = 10, 20, 30, 40, 50
         modules["win32process"].GetWindowThreadProcessId.return_value = (self.thread, self.pid)
         gui = modules["win32gui"]
@@ -32,7 +32,7 @@ class SelectLoginTests(unittest.TestCase):
         clock = Mock()
         clock.monotonic.side_effect = [0, 0, 16]
         items = [("Status", False, 1), ("Start at login", True, 2)]
-        overrides = patch.dict(self.select_login.__globals__, {
+        overrides = patch.dict(self.select_item.__globals__, {
             "time": clock,
             "windows_of_class": Mock(return_value=[self.popup]),
             "menu_owner": Mock(return_value=self.tray),
@@ -48,7 +48,7 @@ class SelectLoginTests(unittest.TestCase):
         return self.status
 
     def select(self):
-        self.select_login(self.tray, self.thread, self.pid)
+        self.select_item(self.tray, self.thread, self.pid, "Start at login")
 
     def assert_no_click(self, diagnostic):
         with self.assertRaisesRegex(RuntimeError, diagnostic):

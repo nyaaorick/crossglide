@@ -1,4 +1,4 @@
-"""Select Start at login from the installed tray's native popup menu."""
+"""Select an item from the installed tray's native popup menu."""
 
 import ctypes
 from ctypes import wintypes
@@ -100,7 +100,7 @@ def popup_items(hwnd):
     return info.hMenu, items
 
 
-def select_login(tray, thread, pid):
+def select_item(tray, thread, pid, label):
     deadline = time.monotonic() + 15
     observations = set()
     while time.monotonic() < deadline:
@@ -115,19 +115,20 @@ def select_login(tray, thread, pid):
             except (OSError, win32gui.error) as error:
                 observations.add(f"{detail} inspection failed: {error}")
                 continue
-            snapshot = f"{detail} items={items!r}"
+            # A local AirPlay pairing code can appear in this menu.
+            snapshot = f"{detail} menu_items={len(items)}"
             if snapshot not in observations:
                 print(snapshot, flush=True)
                 observations.add(snapshot)
             if (process, tid, owner) != (pid, thread, tray) or not visible or not items:
                 continue
-            matches = [index for index, item in enumerate(items) if item[0] == "Start at login"]
+            matches = [index for index, item in enumerate(items) if item[0] == label]
             if len(matches) != 1:
-                raise RuntimeError(f"Expected one Start at login item in the installed menu: {snapshot}")
+                raise RuntimeError(f"Expected one {label!r} item in the installed menu: {snapshot}")
             index = matches[0]
             _, enabled, command = items[index]
             if not enabled:
-                raise RuntimeError(f"Start at login is disabled: {snapshot}")
+                raise RuntimeError(f"{label!r} is disabled: {snapshot}")
             # Use the rectangle of the item we just read from the active HMENU.
             # Windows delivers its WM_COMMAND to the tray's muda subclass.
             rect = wintypes.RECT()
@@ -143,7 +144,7 @@ def select_login(tray, thread, pid):
                 observations.add(f"Item at {point} hit window {hit}, expected popup {popup}")
                 continue
             mouse.click(coords=point)
-            print(f"Clicked Start at login command {command} on popup {popup}", flush=True)
+            print(f"Clicked {label!r} command {command} on popup {popup}", flush=True)
             return
         time.sleep(0.05)
     raise RuntimeError(
@@ -152,7 +153,7 @@ def select_login(tray, thread, pid):
     )
 
 
-def toggle(pid):
+def click_item(pid, label):
     print(f"Locating notification icon for installed PID {pid}", flush=True)
     deadline = time.monotonic() + 15
     while True:
@@ -168,9 +169,9 @@ def toggle(pid):
     print(f"Opening installed tray menu hwnd={tray} thread={thread}", flush=True)
     point = shell_icon(tray)
     mouse.click(button="right", coords=point)
-    select_login(tray, thread, pid)
+    select_item(tray, thread, pid, label)
 
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(errors="backslashreplace")
-    toggle(int(sys.argv[1]))
+    click_item(int(sys.argv[1]), sys.argv[2])
