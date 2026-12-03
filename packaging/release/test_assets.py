@@ -86,6 +86,24 @@ class ReleaseCaller(unittest.TestCase):
         shutil.copytree(self.work / "store" / requested, self.work / download["with"]["path"])
         return requested
 
+    def test_missing_key_stops_producer_before_upload(self):
+        mac = self.jobs["mac"]
+        self.assertTrue(mac["with"]["handoff"])
+        self.assertIn("inputs.fault != 'missing-key'", mac["secrets"]["package_key"])
+        producer = yaml(ROOT / mac["uses"].removeprefix("./"))["jobs"]["package"]["steps"]
+        prepare = next(s for s in producer if s.get("name") == "Prepare the handoff key")
+        upload = next(s for s in producer if s.get("id") == "upload")
+        self.assertLess(producer.index(prepare), producer.index(upload))
+        self.env.update(HANDOFF="true", PACKAGE_KEY="", RUNNER_TEMP=str(self.work))
+        failure = self.shell(prepare, check=False)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn("Handoff requires package_key", failure.stderr)
+        self.assertFalse((self.work / "package-key").exists())
+        self.env["PACKAGE_KEY"] = "fixture-secret"
+        result = self.shell(prepare)
+        self.assertEqual((self.work / "package-key").read_text(), "fixture-secret\n")
+        self.assertNotIn("fixture-secret", result.stdout + result.stderr)
+
     def test_unavailable_id_stops_before_staging(self):
         self.assertEqual(self.jobs["mac"]["uses"], "./.github/workflows/package-macos.yml")
         self.assertEqual(self.jobs["receive"]["env"]["MAC_ID"], "${{ needs.mac.outputs.artifact_id }}")
