@@ -1,5 +1,6 @@
 //! Connection panel state shared by the Mac menu and the GPUI window.
 
+use super::peers::PeerRow;
 use crossglide_agent::touch::{InputOwner, OwnerTarget};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +46,7 @@ pub(super) struct PanelStatus {
     pub(super) detail: String,
     pub(super) input: InputState,
     pub(super) pending: bool,
+    pub(super) peers: Vec<PeerRow>,
 }
 
 impl PanelStatus {
@@ -135,6 +137,7 @@ mod tests {
             detail: String::new(),
             input: InputState::confirmed(connected, available, *owner.borrow()),
             pending,
+            peers: Vec::new(),
         };
         let windows_owner = InputOwner::Windows {
             display: Rect {
@@ -212,12 +215,18 @@ mod tests {
         let waiting = PanelStatus {
             input: InputState::Disconnected,
             pending: false,
+            peers: Vec::new(),
             headline: "Waiting".into(),
             detail: "Not connected yet".into(),
         };
         let connected = PanelStatus {
             input: InputState::Mac,
             pending: false,
+            peers: vec![PeerRow {
+                identity: crossglide_agent::identity::Fingerprint::from_bytes([1; 32]),
+                label: "Office PC (windows) — Connected".into(),
+                selectable: false,
+            }],
             headline: "Connected to PC".into(),
             detail: "Audio is off".into(),
         };
