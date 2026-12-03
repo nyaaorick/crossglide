@@ -23,7 +23,7 @@ def digest(data):
 
 def locked_packages(target):
     output = subprocess.check_output(
-        ["cargo", "tree", "--locked", "-p", "crossglide-ui", "--target", target,
+        ["cargo", "tree", "--color", "never", "--locked", "-p", "crossglide-ui", "--target", target,
          "-e", "normal", "--prefix", "none", "--format", "{p}|{l}"], cwd=ROOT, text=True)
     result = {}
     for line in output.splitlines():

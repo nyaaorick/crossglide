@@ -60,7 +60,7 @@ def source_commit(root):
 
 
 def notices(resources, packages, target):
-    tree = output("cargo", "tree", "--locked", "--target", target, "-p", "crossglide-ui",
+    tree = output("cargo", "tree", "--color", "never", "--locked", "--target", target, "-p", "crossglide-ui",
                   "-e", "normal", "--prefix", "none", "--format", "{p}")
     linked = {line.split(" (")[0] for line in tree.splitlines()}
     sysroot = Path(output("rustc", "--print", "sysroot"))
