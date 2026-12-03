@@ -1,6 +1,6 @@
 # Release verified installers
 
-Use a reviewed release commit with workspace version 0.1.5 or later. Both installers and the updater asset manifest must come from that exact commit and run. Matching version strings alone cannot establish that two builds contain the same changes. The personal preview can ship independently while public installers await approval. [Personal preview releases](personal-preview.md) · [Code signing policy](code-signing.md)
+Use a reviewed release commit with workspace version 0.1.5 or later. Both installers must match that exact commit. The release run binds the approved installer digests to its updater manifest and signed appcast. Matching version strings alone cannot establish that two builds contain the same changes. The personal preview can ship independently while public installers await approval. [Personal preview releases](personal-preview.md) · [Code signing policy](code-signing.md)
 
 ## Check the release caller with fixtures
 
@@ -30,7 +30,7 @@ jobs:
       MACOS_PACKAGE_KEY: ${{ secrets.MACOS_PACKAGE_KEY }}
 ```
 
-The Mac producer uploads an encrypted ZIP, its checksum and verification metadata. It records the artifact ID and verified ZIP digest. A fresh macOS runner requests that ID, decrypts with the caller's secret, checks the original digest, and verifies the package identity, architecture, version and signature. The Windows producer runs the real installer checks and uses the explicitly redistributable MSI-shaped text fixture for the upload round trip. The successful fixture run stages the verified assets and `updater-assets.json` as an Actions artifact.
+The Mac producer uploads an encrypted ZIP, its checksum and verification metadata. It records the artifact ID and verified ZIP digest. A fresh macOS runner requests that ID, decrypts with the caller's secret, checks the original digest, and verifies the package identity, architecture, version and signature. The Windows producer runs the real installer checks and uses the explicitly redistributable MSI-shaped text fixture for the upload round trip. The successful fixture run stages the two installers, `updater-assets.json` and a disposable-key-signed `appcast.xml` as one Actions artifact.
 
 To exercise the failure paths, submit separate fixture runs for the same commit and retain each run URL. The missing-key run must stop before the encrypted handoff. The wrong-key run must fail recovery. The replacement run must reject the digest. For the unavailable-ID run, compare the producer's ID and digest with the ID the consumer requested in the summary, then check that the download failed and the publishing job was skipped. None of these runs should create a GitHub Release asset. [Earlier same-job download and handoff findings](https://github.com/nyaaorick/crossglide/issues/27)
 
@@ -45,9 +45,10 @@ done
 For a manual candidate run, configure the repository secrets `MACOS_DEVELOPER_ID_P12`, `MACOS_DEVELOPER_ID_PASSWORD`, `MACOS_DEVELOPER_ID_IDENTITY`, `MACOS_NOTARY_KEY_P8`, `MACOS_NOTARY_KEY_ID` and `MACOS_NOTARY_ISSUER`. A reusable caller passes these secrets under the same names.
 
 1. Configure the Developer ID and notarization secrets for the combined candidate as described in the [Mac build guide](../packaging/macos/README.md). Use the ordinary native workflows for test signing when public Mac credentials are unavailable. Dispatch `release.yml` with `distribution=candidate` on the eligible release ref. For publication, use the existing `vVERSION` tag at the chosen commit and set `publish=true` on that run. A later run generates new bytes and needs its own review. The public Windows-only preview and the first Foundation-signed build are tracked separately. [Windows preview #42](https://github.com/nyaaorick/crossglide/issues/42) · [Foundation signing #44](https://github.com/nyaaorick/crossglide/issues/44)
-2. Review the extracted Mac bundle's licenses and notices against the actual locked target and bundled components. Review the Windows installed file inventory, linked dependencies, PE imports and embedded driver. Crossglide-owned code uses 0BSD. The Mac build links GPUI under Apache-2.0, and the QUIC crypto implementation brings ring and its BoringSSL notices. UxPlay is a separately installed executable. Record unresolved obligations and keep that build in verification until they are resolved. [Release license audit](release-license-audit.md) · [Windows distribution guide](windows-distribution.md)
-3. Use the decision templates printed by the jobs. Record the rationale for the exact bytes and run attempt on reviewed `main` at `packaging/release/macos/approvals/RUN_ID-RUN_ATTEMPT.json` and `packaging/release/windows/approvals/RUN_ID-RUN_ATTEMPT.json`. The combined caller downloads the MSI by the ID from the Windows handoff and compares the MSI and manifest hashes with P39's approved values before including it.
-4. Publication stages a draft prerelease, downloads its three files, verifies the manifest and both hashes, then makes the prerelease public. If draft verification fails, inspect the retained draft before retrying. Retain the run URL, commit, version, target, requested and produced artifact IDs, and package SHA-256 with the release record. For installation, read `updater-assets.json` and select the ZIP or MSI for your architecture. Compare the SHA-256 of your download with that entry before opening it.
+2. Configure the Sparkle signing key pair as described below. On reviewed `main`, save the protected SignPath workflow's final `accept-msi` JSON receipt under `packaging/release/windows/signed/COMMIT.json`, replacing `COMMIT` with the full release SHA. Set the secret `WINDOWS_SIGNED_MSI_URL` to an HTTPS download of those exact signed bytes and the variable `WINDOWS_UPDATE_PUBLISHER` to the approved certificate subject. The Windows job checks the receipt and installs the signed result for the payload audit. [SignPath approval procedure](#request-windows-release-signatures)
+3. Review the extracted Mac bundle's licenses and notices against the actual locked target and bundled components. Review the Windows installed file inventory, linked dependencies, PE imports and embedded driver. Crossglide-owned code uses 0BSD. The Mac build links GPUI under Apache-2.0, and the QUIC crypto implementation brings ring and its BoringSSL notices. UxPlay is a separately installed executable. Record unresolved obligations and keep that build in verification until they are resolved. [Release license audit](release-license-audit.md) · [Windows distribution guide](windows-distribution.md)
+4. Use the decision templates printed by the jobs. Record the rationale for the exact bytes and run attempt on reviewed `main` at `packaging/release/macos/approvals/RUN_ID-RUN_ATTEMPT.json` and `packaging/release/windows/approvals/RUN_ID-RUN_ATTEMPT.json`. The combined caller downloads the MSI by the ID from the Windows handoff and compares the MSI and manifest hashes with P39's approved values before including it.
+5. Publication creates a draft for the version tag and downloads all its files. The verifier requires the macOS ZIP, Windows MSI, exact updater manifest and signed appcast, checking the bytes against the assembler and producer records. The workflow rechecks the tag before making the release public and marking it Latest. If draft verification fails, inspect the retained draft before retrying. Retain the run URL, commit, version, target, requested and produced artifact IDs, and package SHA-256 with the release record. For installation, read `updater-assets.json` and select the ZIP or MSI for your architecture. Compare the SHA-256 of your download with that entry before opening it.
 
 | Package | Verify a download | Install location |
 | --- | --- | --- |
@@ -58,7 +59,9 @@ For a manual candidate run, configure the repository secrets `MACOS_DEVELOPER_ID
 
 The Windows entry in `updater-assets.json` maps the release version to `Crossglide-VERSION-windows-x86_64.msi` next to the manifest on the same Release. It must identify platform `windows`, architecture `x86_64`, target `x86_64-pc-windows-msvc` and the MSI SHA-256. The installed updater accepts a newer stable three-part MSI version. Preparation and commit check the MSI’s Windows Installer platform, UpgradeCode, product and tray versions, digest and trusted embedded Authenticode signature.
 
-Run these commands from PowerShell as the user who installed Crossglide. Supply a downloaded release manifest or its HTTPS URL. On the first update, the updater fetches the working MSI from its `vVERSION` Release and matches its product and package codes to the installed registration. You can also supply that signed installer as a local file. Subsequent updates reuse the retained MSI.
+The installed tray checks the Latest release's manifest in the background. **Automatic updates** controls periodic checks. **Check Now** requests one check, including when periodic checks are off. The menu reports the running version and update status. A staged upgrade waits for local input and an idle AirPlay receiver before restarting the tray. Pairing and settings stay in the user's config directory.
+
+For a manual recovery or release verification, run these commands from PowerShell as the user who installed Crossglide. Supply a downloaded release manifest or its HTTPS URL. On the first update, the updater fetches the working MSI from its `vVERSION` Release and matches its product and package codes to the installed registration. You can also supply that signed installer as a local file. Subsequent updates reuse the retained MSI.
 
 ```powershell
 $tray = Join-Path $env:LOCALAPPDATA 'Crossglide\crossglide.exe'
@@ -68,9 +71,9 @@ if ($LASTEXITCODE -eq 10) {
 }
 ```
 
-Preparation returns 10 when staged, 0 when already current or newer, and 1 on failure. Commit launches a helper that waits for all copies of the installed executable to exit. Return input control and stop active display sessions before quitting the tray. The helper upgrades the MSI in place and starts the tray from its registered path. The transaction commits after the tray reports five seconds of agent readiness. A trial startup failure triggers restoration of the working MSI and login command followed by a verified restart. After an interruption, run `& $tray update recover | Out-Null` and quit the tray when safe. Diagnostics are in `%LOCALAPPDATA%\CrossglideUpdate\updater.log`. Automated checks and session-aware exit scheduling for public releases are tracked in #7.
+Preparation returns 10 when staged, 0 when already current or newer, and 1 on failure. Commit launches a helper that waits for all copies of the installed executable to exit. Return input control and stop active display sessions before quitting the tray. The helper upgrades the MSI in place and starts the tray from its registered path. The transaction commits after the tray reports five seconds of agent readiness. A trial startup failure triggers restoration of the working MSI and login command followed by a verified restart. After an interruption, run `& $tray update recover | Out-Null` and quit the tray when safe. Diagnostics are in `%LOCALAPPDATA%\CrossglideUpdate\updater.log`.
 
-The explicit Windows package workflow uses three distinguishable application builds, a disposable test signer pinned at compile time, and a separate fixture cache. It checks the migrated login command, pinned peer handshake, failed-agent rollback and the restored login command alongside the existing installation and driver smoke checks. To exercise the same release selection and transaction on Linux, install PowerShell 7 (`pwsh`) and run `python3 -B packaging/windows/test_installed_update.py -v`. This uses the release assembler and substitutes Windows observations at the MSI, certificate, registry and process boundaries. Native Windows installation, device observations and production signatures were skipped on Linux. Record actual signing and publication against the corresponding release.
+The explicit Windows package workflow uses three distinguishable application builds, a disposable test signer pinned at compile time, and a separate fixture cache. The baseline tray automatically installs its signed successor from a local fixture. The smoke checks the migrated login command, pinned peer handshake, failed-agent rollback and the restored login command alongside the existing installation and driver smoke checks. To exercise the same release selection and transaction on Linux, install PowerShell 7 (`pwsh`) and run `python3 -B packaging/windows/test_installed_update.py -v`. This uses the release assembler and substitutes Windows observations at the MSI, certificate, registry and process boundaries. Native Windows installation, device observations and production signatures were skipped on Linux. Record actual signing and publication against the corresponding release.
 
 ## Native verification and signing
 
@@ -149,27 +152,15 @@ the same trust settings as the installed app. [Sparkle appcast and archive signi
 
 The stable appcast URL is `https://github.com/nyaaorick/crossglide/releases/latest/download/appcast.xml`.
 Select the greatest matching stable version newer than the installed version.
-GitHub's latest-release URL requires a public release eligible for **Latest**.
-The existing draft/prerelease verification path is separate from enabling that
-stable feed.
+The stable release workflow publishes this asset alongside the ZIP referenced in its enclosure.
 
-**Release handoff.** For an update-enabled Developer ID candidate, set the
-repository variable `MACOS_SPARKLE_PUBLIC_KEY` before building the ZIP. Keep
-the private Ed25519 PEM outside the repository and the installation. Use OpenSSL
-3 and the approved release checkout. With the same producer IDs, digests, mode,
-architecture and GitHub run environment used by `packaging/release/assets.py verify`,
-run the following against the downloaded handoff.
+Set the repository variable `MACOS_SPARKLE_PUBLIC_KEY` before building the Developer ID ZIP and supply the corresponding Ed25519 PEM through the `MACOS_SPARKLE_PRIVATE_KEY` secret. During assembly the workflow checks the public key and feed URL in the approved bundle, signs the ZIP enclosure and appcast, and records the SHA-256 of the complete signed XML. For an independent download check, use the same producer receipts, source checkout and run environment as assembly and set `APPCAST_SHA256` to the recorded digest.
 
 ```sh
 python3 packaging/release/assets.py verify target/release-assets
-python3 packaging/release/sparkle.py target/release-assets \
-  --key "$SIGNING_KEY" --output target/appcast.xml
 ```
 
-Retain the ZIP digest, appcast, public key, version, target and smoke log with
-the matching release record. That record owns production signing and making
-`appcast.xml` available with the approved ZIP. Feed-enabled trays ignore background checks from an earlier personal-preview installation. The fixture workflow generates
-a disposable key on the download runner and signs its recovered fixture ZIP.
+Retain the ZIP and appcast digests, public key, version, target and smoke log with the matching release record. Feed-enabled trays use the channel sealed into the installed app. Fixture runs use a disposable key during assembly.
 For a locally built test tray, pass `--sparkle-public-key "$TEST_PUBLIC_KEY"
 --sparkle-test-feed /absolute/path/to/appcast.xml` to `packaging/macos/package.py`.
 Generate the appcast with `--fixture` from a fixture manifest and place the ZIP

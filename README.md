@@ -31,6 +31,8 @@ Software KVMs move a mouse pointer. Crossglide moves a **touchpad**.
 
 Crossglide is in alpha. To install a verified build, match the version and architecture in the release manifest to your machine, then follow the [macOS installation steps](packaging/macos/README.md) or [Windows installation steps](packaging/windows/README.md). The [release guide](docs/RELEASING.md) explains which packages are eligible for public download and how to verify them.
 
+On update-enabled macOS and Windows installations, the tray shows the running version and checks for newer stable releases. Use **Automatic updates** to turn periodic checks on or off, or **Check Now** for a one-time check. The tray keeps serving input during downloads and waits for input to return and active AirPlay sessions to finish before restarting. The Mac updater requires native Python 3.11+ and OpenSSL 3. [Installed Mac update setup](docs/RELEASING.md#prepare-an-installed-mac-update)
+
 For Windows release signing, approval and privacy, see the [Code signing policy](docs/code-signing.md).
 
 For locally built personal previews, the installed tray can check for owner-approved versions in the background and restart when input is idle. [Enable personal preview updates](docs/personal-preview.md).

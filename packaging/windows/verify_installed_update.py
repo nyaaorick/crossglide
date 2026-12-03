@@ -186,12 +186,17 @@ def exercise(directory, releases):
             raise RuntimeError(f"update {args} exited with {result.returncode}, expected {expected}")
 
     def committed(version):
+        if not state.exists():
+            return False
         status = json.loads(state.read_bytes())
         return status["phase"] == "current" and status["current"]["version"] == version
 
     try:
         baseline, original, _ = releases[BASE]
         candidate, msi, _ = releases[UPDATE]
+        # Keep the fault-injection cases independent of the periodic worker.
+        disabled = data / "automatic-updates-disabled"
+        disabled.touch(exist_ok=False)
         pid = launch(BASE)
         update(0, "prepare", baseline, original)
         with interrupted_feed(directory, candidate, msi) as url:
@@ -224,13 +229,18 @@ def exercise(directory, releases):
             pid = launch(BASE)
             print(f"Original paired tray restarted after {case}", flush=True)
 
-        native.restore_login({"text": '"C:\\Previous installation\\crossglide.exe"', "type": winreg.REG_SZ})
-        update(10, "prepare", candidate, original)
-        update(0, "commit")
-        assert running(BASE) == pid
-        offset = log.stat().st_size
         quit(pid)
-        wait(lambda: committed(UPDATE), "The updater did not commit the replacement")
+        fixture = state.parent / "fixture"
+        fixture.mkdir(parents=True)
+        shutil.copyfile(candidate, fixture / "updater-assets.json")
+        shutil.copyfile(msi, fixture / msi.name)
+        shutil.copyfile(original, fixture / "installed.msi")
+        disabled.unlink()
+        pid = launch(BASE)
+        native.restore_login({"text": '"C:\\Previous installation\\crossglide.exe"', "type": winreg.REG_SZ})
+        offset = log.stat().st_size
+        wait(lambda: committed(UPDATE), "Automatic update did not restart and commit the paired tray", 180)
+        assert pid not in native.installed_pids()
         pid = paired(UPDATE, offset)
         assert native.read_login()["text"] == f'"{exe}"'
         quit(pid)
