@@ -49,6 +49,16 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+def source_commit(root):
+    if (root / ".git").exists():
+        return output("git", "-C", root, "rev-parse", "--verify", "HEAD^{commit}")
+    # Personal preview checkouts share their verified, detached HEAD with a sibling bare repository.
+    repository = root.parent / "repository"
+    if repository.is_dir():
+        return output("git", "--git-dir", repository, "rev-parse", "--verify", "HEAD^{commit}")
+    return None
+
+
 def notices(resources, packages, target):
     tree = output("cargo", "tree", "--locked", "--target", target, "-p", "crossglide-ui",
                   "-e", "normal", "--prefix", "none", "--format", "{p}")
@@ -166,7 +176,7 @@ def package(fixture=False, destination=OUTPUT, fixture_version=None):
         checksum.write_text(f"{digest}  {archive.name}\n")
         manifest = stage / (stem + ".json")
         manifest.write_text(json.dumps(dict(version=version, architecture=arch, target=target,
-                                            fixture=fixture, commit=output("git", "rev-parse", "HEAD"),
+                                            fixture=fixture, commit=source_commit(ROOT),
                                             bundle_id=BUNDLE_ID, file=archive.name,
                                             sha256=digest), indent=2) + "\n")
         for path in (archive, checksum, manifest):

@@ -13,7 +13,7 @@ from unittest.mock import patch
 import zipfile
 
 from handoff import recover
-from package import BUNDLE_ID, package
+from package import BUNDLE_ID, ROOT, package, source_commit
 from verify import verify
 
 
@@ -65,6 +65,13 @@ class HandoffTests(unittest.TestCase):
 
     def recover(self):
         return recover(self.stage, self.version, self.digest, "arm64", self.commit, True)
+
+    def test_personal_preview_source_commit(self):
+        checkout = self.stage / "source"
+        checkout.mkdir()
+        self.assertIsNone(source_commit(checkout))
+        subprocess.run(["git", "clone", "--quiet", "--bare", ROOT, self.stage / "repository"], check=True)
+        self.assertEqual(source_commit(checkout), source_commit(ROOT))
 
     def test_restore(self):
         self.assertEqual(self.recover().read_bytes(), self.zip_bytes)
