@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use crossglide_agent::touch::{self, Hint, InputOwner, OwnerTarget};
 use gpui::{
-    App, Application, Bounds, FontWeight, Global, TitlebarOptions, Window, WindowAppearance,
-    WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, rgb, size,
+    App, Application, Bounds, FontWeight, Global, SharedString, TitlebarOptions, Window,
+    WindowAppearance, WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
@@ -76,11 +76,22 @@ impl ConnectionPanel {
             let native = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
             native.setAccessibilityElement(true);
             native.setAccessibilityRole(Some(unsafe { NSAccessibilityStaticTextRole }));
+            let peers = if status.peers.is_empty() {
+                "No LAN devices found".to_owned()
+            } else {
+                status
+                    .peers
+                    .iter()
+                    .map(|peer| peer.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(". ")
+            };
             native.setAccessibilityLabel(Some(&NSString::from_str(&format!(
-                "{}. {}. {}",
+                "{}. {}. {}. {}",
                 status.headline,
                 status.detail,
-                status.input.label()
+                status.input.label(),
+                peers
             ))));
         }
         Self(status)
@@ -151,6 +162,66 @@ impl Render for ConnectionPanel {
                         .child("Switching input…"),
                 )
             })
+            .child(
+                div()
+                    .mt_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(headline))
+                            .child("LAN devices"),
+                    )
+                    .child(
+                        div()
+                            .id("refresh-lan-devices")
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(headline))
+                            .text_color(rgb(background))
+                            .cursor_pointer()
+                            .child("Refresh")
+                            .on_click(|_, _, cx| {
+                                cx.global_mut::<MacTray>().agent.refresh_peers();
+                            }),
+                    ),
+            )
+            .when(self.0.peers.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .mt_2()
+                        .text_color(rgb(detail))
+                        .child("No LAN devices found"),
+                )
+            })
+            .children(self.0.peers.iter().map(|peer| {
+                let identity = peer.identity;
+                div()
+                    .id(SharedString::from(identity.to_string()))
+                    .mt_2()
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .text_sm()
+                    .text_color(rgb(detail))
+                    .child(peer.label.clone())
+                    .when(peer.selectable, |row| {
+                        row.bg(rgb(headline))
+                            .text_color(rgb(background))
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                cx.defer(move |cx| {
+                                    cx.update_global::<MacTray, _>(|tray, cx| {
+                                        tray.agent.select_peer(identity, &tray.dir);
+                                        tray.refresh(cx);
+                                    })
+                                });
+                            })
+                    })
+            }))
     }
 }
 
@@ -164,7 +235,7 @@ impl PanelWindows for App {
     }
 
     fn open(&mut self, status: &PanelStatus) -> Option<Self::Handle> {
-        let bounds = Bounds::centered(None, size(px(420.), px(235.)), self);
+        let bounds = Bounds::centered(None, size(px(460.), px(360.)), self);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(300.), px(120.))),
@@ -227,6 +298,7 @@ impl MacTray {
             headline: connection.headline.clone(),
             detail: connection.detail.clone(),
             input,
+            peers: self.agent.peer_rows(),
             pending: self
                 .request_task
                 .as_ref()

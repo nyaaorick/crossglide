@@ -51,11 +51,19 @@ pub struct Settings {
 pub struct Status {
     /// Live LAN candidates, including while this machine is awaiting pairing.
     pub directory: discover::Directory,
+    lan_selection: watch::Sender<Option<discover::Candidate>>,
     /// Initial setup completed and the agent entered its listen or reconnect loop.
     pub started: bool,
     pub peer: Option<Peer>,
     /// Why the last attempt or connection failed; cleared on connect.
     pub problem: Option<String>,
+}
+
+impl Status {
+    /// Wake the PC dialer with a directory hint. Only the configured pin can authorize a peer.
+    pub fn select_lan_peer(&self, candidate: discover::Candidate) {
+        self.lan_selection.send_replace(Some(candidate));
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -163,7 +171,34 @@ async fn run_with_hello(
         }
         Mode::Connect { server, port } => {
             let config = tls::client_config(&settings.identity)?;
-            connect(server.as_deref(), port, config, &ctx, stop).await
+            let mut selections = ctx.status.borrow().lan_selection.subscribe();
+            let mut server = server.as_deref();
+            let mut first_route = None;
+            loop {
+                let attempt = stop.child_token();
+                let connection = connect(
+                    server,
+                    port,
+                    first_route.take(),
+                    &config,
+                    &ctx,
+                    attempt.clone(),
+                );
+                tokio::pin!(connection);
+                tokio::select! {
+                    result = &mut connection => return result,
+                    route = next_selected_route(&mut selections, peer) => {
+                        attempt.cancel();
+                        connection.await?;
+                        ctx.status.send_modify(|s| {
+                            s.peer = None;
+                            s.problem = None;
+                        });
+                        server = None;
+                        first_route = Some(route);
+                    }
+                }
+            }
         }
     }
 }
@@ -235,10 +270,30 @@ async fn accept(incoming: Incoming, ctx: Arc<Ctx>) {
     }
 }
 
+async fn next_selected_route(
+    selections: &mut watch::Receiver<Option<discover::Candidate>>,
+    pin: Fingerprint,
+) -> discover::Route {
+    loop {
+        selections
+            .changed()
+            .await
+            .expect("the running agent owns the selection sender");
+        if let Some(peer) = selections.borrow_and_update().as_ref()
+            && peer.identity == pin
+            && peer.role == Role::Listen
+            && peer.expires_at > Instant::now()
+        {
+            return peer.route.clone();
+        }
+    }
+}
+
 async fn connect(
     server: Option<&str>,
     port: u16,
-    config: ClientConfig,
+    mut first_route: Option<discover::Route>,
+    config: &ClientConfig,
     ctx: &Ctx,
     stop: CancellationToken,
 ) -> Result<()> {
@@ -249,7 +304,7 @@ async fn connect(
         let started = Instant::now();
         let attempt = tokio::select! {
             () = stop.cancelled() => return Ok(()),
-            attempt = dial(server, port, &config, ctx) => attempt,
+            attempt = dial(server, port, first_route.take(), config, ctx) => attempt,
         };
         match attempt {
             Ok((endpoint, conn)) => {
@@ -283,10 +338,16 @@ async fn connect(
 async fn dial(
     server: Option<&str>,
     port: u16,
+    first_route: Option<discover::Route>,
     config: &ClientConfig,
     ctx: &Ctx,
 ) -> Result<(Endpoint, Connection), String> {
-    let discovery = discover::find(discover::port(port), ctx.peer, DISCOVER_WAIT);
+    let discovery = async {
+        match first_route {
+            Some(route) => Ok(Some(route)),
+            None => discover::find(discover::port(port), ctx.peer, DISCOVER_WAIT).await,
+        }
+    };
     let target = locate(server, port, discovery)
         .await
         .map_err(|e| format!("{e:#}"))?;
@@ -817,21 +878,67 @@ mod tests {
 
     #[tokio::test]
     async fn discovered_endpoint_uses_the_reply_interfaces_source_address() {
-        let interface = if_addrs::get_if_addrs()
-            .unwrap()
-            .into_iter()
-            .find(|i| i.ip() == Ipv4Addr::LOCALHOST && i.index.is_some())
-            .expect("IPv4 loopback interface");
-        let route = discover::Route {
-            address: SocketAddr::from((Ipv4Addr::LOCALHOST, free_port())),
-            interface: interface.name,
-            index: interface.index.unwrap(),
-            source: Ipv4Addr::LOCALHOST,
-        };
+        let route = lan_listener(Fingerprint::from_bytes([1; 32]), free_port()).route;
         let remote = route.address;
         let (endpoint, target) = Target::Discovered(route).endpoint().unwrap();
         assert_eq!(endpoint.local_addr().unwrap().ip(), Ipv4Addr::LOCALHOST);
         assert_eq!(target, remote);
+    }
+
+    fn lan_listener(identity: Fingerprint, port: u16) -> discover::Candidate {
+        let interface = if_addrs::get_if_addrs()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.ip() == Ipv4Addr::LOCALHOST && i.index.is_some())
+            .unwrap();
+        discover::Candidate {
+            identity,
+            role: Role::Listen,
+            name: "Mac".into(),
+            platform: "macos".into(),
+            expires_at: Instant::now() + Duration::from_secs(15),
+            route: discover::Route {
+                address: (Ipv4Addr::LOCALHOST, port).into(),
+                interface: interface.name,
+                index: interface.index.unwrap(),
+                source: Ipv4Addr::LOCALHOST,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn selecting_a_listener_switches_from_manual_to_lan_and_checks_its_certificate() {
+        let [mac, pc, stranger] = identities();
+        let offline = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut client = Agent::start(connect(offline.local_addr().unwrap().port()), &pc, &mac);
+        let status = client.wait_for("dialer startup", |s| s.started).await;
+
+        let port = free_port();
+        let mut wrong = Agent::start(listen(port), &stranger, &pc);
+        wrong.wait_for("untrusted listener", |s| s.started).await;
+        status.select_lan_peer(lan_listener(mac.fingerprint, port));
+        let refusal = client
+            .wait_for("certificate check", |s| {
+                s.problem
+                    .as_ref()
+                    .is_some_and(|why| why.contains(&stranger.fingerprint.to_string()))
+            })
+            .await;
+        assert!(refusal.peer.is_none());
+        wrong.stop().await;
+
+        let port = free_port();
+        let mut listener = Agent::start(listen(port), &mac, &pc);
+        listener.wait_for("paired listener", |s| s.started).await;
+        status.select_lan_peer(lan_listener(mac.fingerprint, port));
+        let session = client
+            .wait_for("selected Mac", measured)
+            .await
+            .peer
+            .unwrap();
+        assert_eq!(session.conn.remote_address().port(), port);
+        client.stop().await;
+        listener.stop().await;
     }
 
     #[tokio::test]

@@ -13,6 +13,7 @@ mod hint;
 mod macos;
 #[cfg(any(target_os = "macos", test))]
 mod panel;
+mod peers;
 mod update;
 
 use std::fs::{self, File, TryLockError};
@@ -111,6 +112,7 @@ struct Agent {
     settings: Result<Settings, String>,
     audio: bool,
     running: Option<Running>,
+    peer_notice: Option<(std::time::Instant, String)>,
     /// Why the agent stopped by itself, if it did.
     exited: Option<String>,
 }
@@ -119,6 +121,7 @@ struct Running {
     stop: CancellationToken,
     task: JoinHandle<Result<()>>,
     status: watch::Receiver<Status>,
+    refresh: Option<JoinHandle<()>>,
 }
 
 impl Agent {
@@ -138,6 +141,7 @@ impl Agent {
             settings,
             audio: true,
             running: None,
+            peer_notice: None,
             exited: None,
         }
     }
@@ -151,7 +155,12 @@ impl Agent {
         let task = self
             .runtime
             .spawn(link::run(settings, sender, stop.clone()));
-        self.running = Some(Running { stop, task, status });
+        self.running = Some(Running {
+            stop,
+            task,
+            status,
+            refresh: None,
+        });
         self.exited = None;
     }
 
@@ -210,6 +219,23 @@ struct View {
 }
 
 fn view(agent: &Agent, status: Status) -> View {
+    let mut view = connection_view(agent, status);
+    if let Some((until, message)) = &agent.peer_notice
+        && *until > std::time::Instant::now()
+    {
+        view.detail.clone_from(message);
+    } else if agent
+        .running
+        .as_ref()
+        .and_then(|r| r.refresh.as_ref())
+        .is_some_and(|task| !task.is_finished())
+    {
+        view.detail = "Refreshing LAN devices…".into();
+    }
+    view
+}
+
+fn connection_view(agent: &Agent, status: Status) -> View {
     let settings = match &agent.settings {
         Ok(settings) => settings,
         Err(e) => {
@@ -307,6 +333,77 @@ fn icon(color: Color) -> Icon {
     Icon::from_rgba(rgba, SIZE, SIZE).expect("valid icon")
 }
 
+#[cfg(not(target_os = "macos"))]
+struct PeerMenu {
+    submenu: tray_icon::menu::Submenu,
+    rows: Option<Vec<peers::PeerRow>>,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl PeerMenu {
+    const REFRESH_ID: &str = "refresh-lan-peers";
+
+    fn append(menu: &Menu) -> Result<Self> {
+        let submenu = tray_icon::menu::Submenu::new("LAN devices", true);
+        submenu.append(&MenuItem::with_id(
+            Self::REFRESH_ID,
+            "Refresh LAN devices",
+            true,
+            None,
+        ))?;
+        submenu.append(&MenuItem::new("No available LAN devices", false, None))?;
+        menu.append(&submenu)?;
+        Ok(Self {
+            submenu,
+            rows: Some(Vec::new()),
+        })
+    }
+
+    fn show(&mut self, rows: Vec<peers::PeerRow>) -> Result<()> {
+        if self.rows.as_ref() == Some(&rows) {
+            return Ok(());
+        }
+        // Retry a partial native menu update on the next tick.
+        self.rows = None;
+        // The refresh command always occupies the first position.
+        while self.submenu.remove_at(1).is_some() {}
+        if rows.is_empty() {
+            self.submenu
+                .append(&MenuItem::new("No available LAN devices", false, None))?;
+        }
+        for row in &rows {
+            self.submenu.append(&MenuItem::with_id(
+                format!("lan-peer-{}", row.identity),
+                row.label.replace('&', "&&"),
+                row.selectable,
+                None,
+            ))?;
+        }
+        self.rows = Some(rows);
+        Ok(())
+    }
+
+    fn selection(
+        id: &str,
+        rows: &[peers::PeerRow],
+    ) -> Option<crossglide_agent::identity::Fingerprint> {
+        let identity = id.strip_prefix("lan-peer-")?.parse().ok()?;
+        rows.iter()
+            .find(|row| row.identity == identity && row.selectable)
+            .map(|row| row.identity)
+    }
+
+    fn action(&self, event: &MenuEvent, agent: &mut Agent, dir: &Path) {
+        if event.id == Self::REFRESH_ID {
+            agent.refresh_peers();
+        } else if let Some(identity) =
+            Self::selection(event.id.as_ref(), self.rows.as_deref().unwrap_or_default())
+        {
+            agent.select_peer(identity, dir);
+        }
+    }
+}
+
 struct Tray {
     icon: TrayIcon,
     launch_label: &'static str,
@@ -318,6 +415,8 @@ struct Tray {
     login: CheckMenuItem,
     #[cfg(not(target_os = "macos"))]
     driver: MenuItem,
+    #[cfg(not(target_os = "macos"))]
+    peers: PeerMenu,
     #[cfg(target_os = "macos")]
     panel: MenuItem,
     #[cfg(target_os = "macos")]
@@ -361,6 +460,8 @@ impl Tray {
         menu.append(&panel)?;
         #[cfg(target_os = "macos")]
         let input = macos::InputMenu::append(&menu)?;
+        #[cfg(not(target_os = "macos"))]
+        let peers = PeerMenu::append(&menu)?;
         menu.append(&audio)?;
         menu.append(&open_log)?;
         menu.append(&open_config)?;
@@ -388,6 +489,8 @@ impl Tray {
             login,
             #[cfg(not(target_os = "macos"))]
             driver,
+            #[cfg(not(target_os = "macos"))]
+            peers,
             #[cfg(target_os = "macos")]
             panel,
             #[cfg(target_os = "macos")]
@@ -511,6 +614,7 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
                     if menu.id == *tray.audio.id() {
                         ready_since = None;
                     }
+                    tray.peers.action(&menu, &mut agent, &dir);
                     tray.action(&menu, &mut agent, &dir);
                 }
             }
@@ -538,6 +642,9 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
         }
         if let Some(tray) = &mut tray {
             tray.show(view(&agent, agent.status()));
+            if let Err(error) = tray.peers.show(agent.peer_rows()) {
+                warn!("cannot update the LAN devices menu: {error:#}");
+            }
             if ready_file.is_none()
                 && update_exit
                     .get_or_insert_with(update::start)
@@ -563,5 +670,35 @@ fn open(path: &Path) {
     };
     if let Err(e) = Command::new(program).arg(path).spawn() {
         warn!("can't open {}: {e}", path.display());
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod peer_menu_tests {
+    use super::{PeerMenu, peers::PeerRow};
+    use crossglide_agent::identity::Fingerprint;
+
+    #[test]
+    fn queued_tray_click_follows_identity_after_refresh_and_ignores_removed_or_disabled_rows() {
+        let identity = Fingerprint::from_bytes([1; 32]);
+        let id = format!("lan-peer-{identity}");
+        let mut rows = vec![PeerRow {
+            identity,
+            label: "Mac".into(),
+            selectable: true,
+        }];
+        rows.insert(
+            0,
+            PeerRow {
+                identity: Fingerprint::from_bytes([2; 32]),
+                ..rows[0].clone()
+            },
+        );
+        assert_eq!(PeerMenu::selection(&id, &rows), Some(identity));
+        assert_eq!(PeerMenu::selection(PeerMenu::REFRESH_ID, &rows), None);
+        rows[1].selectable = false;
+        assert_eq!(PeerMenu::selection(&id, &rows), None);
+        rows.pop();
+        assert_eq!(PeerMenu::selection(&id, &rows), None);
     }
 }

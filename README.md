@@ -69,6 +69,8 @@ You need a **MacBook** and a **Windows 11 PC** on the same LAN or connected thro
 
 On the Mac, choose **Open connection panel** from the menu bar to see the connection, audio status and which machine has the trackpad and keyboard. Choose **Hand input to Windows** or **Return input to Mac** in the panel or menu. The panel shows Mac until Windows accepts the handoff. If Windows declines or times out, you can retry. If the PC disconnects, the panel shows Mac and disables switching until it reconnects.
 
+To select a LAN device, open the connection panel on the Mac or the tray menu on Windows. Refresh the device list and choose the other machine by name and platform. If you use Clash Verge Rev with TUN enabled, see [how to check the LAN route and exclude your subnet if needed](docs/lan-discovery.md#check-the-path-with-a-vpn).
+
 Choose **Open connection panel** again to bring the same window forward. Closing the panel keeps the tray and agent running. **Quit Crossglide** stops both.
 
 Both tray icons turn green when they're connected, and PC audio starts playing on the Mac. Push the pointer through the left or right edge of the Mac's screen, or press `ctrl+option+cmd+space`, and the MacBook's trackpad and keyboard drive the PC.
