@@ -18,6 +18,8 @@
         <Component Id="Application" Guid="BDFD8BA2-B1F1-47AC-82BC-B9809CFB9C47">
           <File Id="TrayExe" Source="$(Stage)\crossglide.exe" />
           <File Id="License" Source="LICENSE" />
+          <File Id="ThirdParty" Source="$(Stage)\THIRD-PARTY.txt" />
+          <File Id="RustCopyright" Source="$(Stage)\COPYRIGHT-library.html" />
           <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Crossglide"
                     Target="[#TrayExe]" WorkingDirectory="INSTALLDIR" />
           <RegistryValue Root="HKCU" Key="Software\Crossglide\Installer" Name="Executable"
