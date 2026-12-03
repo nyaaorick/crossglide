@@ -1,5 +1,7 @@
 # Windows x86_64 安装包
 
+Crossglide lets a MacBook control a Windows PC and play its system audio. See the [Code signing policy](../../docs/code-signing.md) for release approvals and network behavior.
+
 ## 安装和使用
 
 目标系统为 Windows 11 x64。若启动时提示缺少 Visual C++ 运行库，可安装[微软 x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
@@ -38,3 +40,9 @@ For an owner-approved build on a personal Windows PC, follow the [personal previ
 Build from a clean checkout. The JSON manifest records the full source commit in `commit`, the signed tray digest in `exe_sha256`, and the signed MSI digest in `sha256`. The packager hashes the signed tray before passing it to WiX.
 
 Dispatch the Windows packaging workflow on the candidate ref. After both a clean install and an upgrade, the workflow checks the MSI's ProductName and ProductVersion and reads the installed tray's PE version resource. Both products must report **Crossglide** and the Cargo version. The fixed PE product version and the MSI file table use a fourth component of zero. The installed tray's SHA-256 must match the signed input. The run summary records the commit, target, version and both digests.
+
+Include this link in the GitHub Release notes so readers can reach the policy from the download page.
+
+```markdown
+[Code signing policy](https://github.com/nyaaorick/crossglide/blob/main/docs/code-signing.md)
+```
