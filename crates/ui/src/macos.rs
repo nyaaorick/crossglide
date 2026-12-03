@@ -246,7 +246,7 @@ impl MacTray {
         }
 
         if let Some(path) = &self.ready_file {
-            if self.agent.settings.is_err() || self.agent.exited.is_some() {
+            if self.agent.preview_start_failed() {
                 tracing::error!("the preview agent failed to start");
                 std::process::exit(1);
             }

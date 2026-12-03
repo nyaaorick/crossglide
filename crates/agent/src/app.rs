@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::sync::Mutex;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use crossglide_audio::device::Source;
 use tracing::info;
 use tracing_subscriber::layer::SubscriberExt;
@@ -53,14 +53,7 @@ pub fn start_logging(file: Option<&Path>) -> Result<()> {
 /// `link::run`. `audio` is `None` to leave audio off.
 pub fn load_settings(dir: &Path, identity: Identity, audio: Option<Source>) -> Result<Settings> {
     let path = dir.join(config::FILE);
-    let Some(config) = Config::load_or_init(&path)? else {
-        bail!(
-            "created {}: fill in peer_fingerprint, then run again. This machine's fingerprint \
-             is {}",
-            path.display(),
-            identity.fingerprint
-        );
-    };
+    let config = Config::load_or_init(&path)?;
     let context = || format!("in {}", path.display());
     let settings = Settings {
         mode: config.mode().with_context(context)?,

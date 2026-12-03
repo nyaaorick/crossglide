@@ -155,6 +155,10 @@ impl Agent {
         self.exited = None;
     }
 
+    fn preview_start_failed(&self) -> bool {
+        self.exited.is_some() || !self.settings.as_ref().is_ok_and(|s| s.peer.is_some())
+    }
+
     /// Stops the agent, giving it a moment to tell the other machine.
     fn stop(&mut self) {
         if let Some(running) = self.running.take() {
@@ -221,6 +225,13 @@ fn view(agent: &Agent, status: Status) -> View {
             color: Color::Red,
             headline: "Stopped; quit and start again".into(),
             detail: why.clone(),
+        };
+    }
+    if settings.peer.is_none() {
+        return View {
+            color: Color::Amber,
+            headline: "Setup needed: see the config folder".into(),
+            detail: "Set peer_fingerprint in agent.toml and restart Crossglide".into(),
         };
     }
     let Some(peer) = &status.peer else {
@@ -507,7 +518,7 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
         }
         agent.check();
         if let Some(path) = &ready_file {
-            if agent.settings.is_err() || agent.exited.is_some() {
+            if agent.preview_start_failed() {
                 *control_flow = ControlFlow::ExitWithCode(1);
                 return;
             }
