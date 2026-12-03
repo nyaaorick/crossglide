@@ -125,7 +125,7 @@ def running(version):
     # Read the path and product version through the actual running process.
     output = native._powershell(r"""
         $exe = Join-Path $env:LOCALAPPDATA 'Crossglide\crossglide.exe'
-        foreach ($p in @(Get-Process crossglide -ErrorAction SilentlyContinue)) {
+        foreach ($p in @(Get-Process -Name 'crossglide*')) {
             if ($p.Path -eq $exe -and $p.MainModule.FileVersionInfo.ProductVersion -eq $env:CHECK_VERSION) {
                 $p.Id
             }
