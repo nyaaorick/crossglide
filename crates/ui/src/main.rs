@@ -11,6 +11,8 @@ mod driver;
 mod hint;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod panel;
 mod update;
 
 use std::fs::{self, File, TryLockError};
@@ -203,7 +205,7 @@ struct View {
     detail: String,
 }
 
-fn view(agent: &Agent) -> View {
+fn view(agent: &Agent, status: Status) -> View {
     let settings = match &agent.settings {
         Ok(settings) => settings,
         Err(e) => {
@@ -221,7 +223,6 @@ fn view(agent: &Agent) -> View {
             detail: why.clone(),
         };
     }
-    let status = agent.status();
     let Some(peer) = &status.peer else {
         let headline = match &settings.mode {
             Mode::Listen(_) => "Waiting for the PC to connect".to_string(),
@@ -308,6 +309,8 @@ struct Tray {
     driver: MenuItem,
     #[cfg(target_os = "macos")]
     panel: MenuItem,
+    #[cfg(target_os = "macos")]
+    input: macos::InputMenu,
     quit: MenuItem,
     shown: Option<View>,
 }
@@ -345,6 +348,8 @@ impl Tray {
         let panel = MenuItem::new("Open connection panel", true, None);
         #[cfg(target_os = "macos")]
         menu.append(&panel)?;
+        #[cfg(target_os = "macos")]
+        let input = macos::InputMenu::append(&menu)?;
         menu.append(&audio)?;
         menu.append(&open_log)?;
         menu.append(&open_config)?;
@@ -374,6 +379,8 @@ impl Tray {
             driver,
             #[cfg(target_os = "macos")]
             panel,
+            #[cfg(target_os = "macos")]
+            input,
             quit,
             shown: None,
         })
@@ -519,7 +526,7 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
             }
         }
         if let Some(tray) = &mut tray {
-            tray.show(view(&agent));
+            tray.show(view(&agent, agent.status()));
             if ready_file.is_none()
                 && update_exit
                     .get_or_insert_with(update::start)
