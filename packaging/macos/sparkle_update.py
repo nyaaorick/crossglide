@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-# Install reviewed copies of these helpers together outside the replaced app.
+# Import the reviewed modules before the transaction exchanges the bundles.
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import preview
@@ -91,12 +91,23 @@ def main(argv=None):
     if platform.system() != "Darwin":
         raise ValueError("The installed updater requires macOS")
     support = Path.home().resolve() / "Library/Application Support"
-    fixture = HERE == support / "Crossglide Test Updates"
-    if not fixture and HERE != support / "Crossglide Updates":
-        raise ValueError("Run the installed helper from the update channel's bootstrap directory")
-    with (HERE / "mac-update.lock").open("a") as lock:
+    bundled = HERE == args.app.resolve() / "Contents/Resources/updater"
+    if bundled:
+        channel = info(args.app).get("CrossglideUpdateChannel")
+        if channel not in ("test", "stable"):
+            raise ValueError("The installed app requires a configured update channel")
+        fixture = channel == "test"
+        state = support / ("Crossglide Test Updates" if fixture else "Crossglide Updates")
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    else:
+        # P15 also supports a separately bootstrapped helper for manual recovery.
+        state = HERE
+        fixture = state == support / "Crossglide Test Updates"
+        if not fixture and state != support / "Crossglide Updates":
+            raise ValueError("Run the installed helper from the app or the channel's bootstrap directory")
+    with (state / "mac-update.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        tx = Update(args.app, HERE, fixture=fixture)
+        tx = Update(args.app, state, fixture=fixture)
         if args.command == "prepare":
             return tx.check()
         if args.command == "apply-from-tray":

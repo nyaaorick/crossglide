@@ -120,6 +120,15 @@ def update_metadata(public_key, test_feed=None):
     }
 
 
+def bundle_updater(resources):
+    # The bundle signature seals the helper imports beside the entry point.
+    updater = resources / "updater"
+    updater.mkdir()
+    for source in ("macos/sparkle_update.py", "macos/sparkle_feed.py", "preview/macos/preview.py",
+                   "preview/macos/build.py", "preview/trust/preview_source.py"):
+        shutil.copyfile(ROOT / "packaging" / source, updater / Path(source).name)
+
+
 def package(fixture=False, destination=OUTPUT, fixture_version=None, *, public_key=None, test_feed=None):
     update = update_metadata(public_key, test_feed)
     identity = os.environ.get("CROSSGLIDE_SIGN_IDENTITY", "-")
@@ -168,6 +177,8 @@ def package(fixture=False, destination=OUTPUT, fixture_version=None, *, public_k
                                CFBundleShortVersionString=version, CFBundleVersion=version,
                                LSUIElement=True, NSLocalNetworkUsageDescription="连接局域网中的配对设备。",
                                **update), plist)
+        if update:
+            bundle_updater(resources)
         if fixture:
             shutil.copyfile(ROOT / "LICENSE", resources / "LICENSE")
             (resources / "THIRD-PARTY.txt").write_text(FIXTURE_NOTICE)

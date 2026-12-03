@@ -176,22 +176,23 @@ Generate the appcast with `--fixture` from a fixture manifest and place the ZIP
 beside the XML. Test builds use ad-hoc bundle signing, a local file URL and the
 `test` channel. Packages built without a Sparkle key have no configured feed.
 
-**Install the helper.** Use native Python 3.11 or later and make OpenSSL 3
-available as `openssl` on a trusted PATH. From the reviewed checkout install
-these files outside the bundle so the helper can survive a restart.
+Feed-enabled packages seal the reviewed helper and its imports in
+`Crossglide.app/Contents/Resources/updater`. Install native Python 3.11+ and
+OpenSSL 3 in the Homebrew prefix (`/opt/homebrew` or `/usr/local`) before
+enabling automatic updates. The menu bar and login item use the same tool paths.
+Check `~/Library/Application Support/crossglide/update.log` for helper output.
+
+The helper stores its journal and installed-version record in
+`~/Library/Application Support/Crossglide Updates` or `Crossglide Test Updates`
+according to the signed channel setting. To inspect or recover the installation
+manually, use the same helper with the installed path. The user applying an
+update needs write access to the Applications directory containing the app.
 
 ```sh
-helper="$HOME/Library/Application Support/Crossglide Updates"
-install -d -m 700 "$helper"
-install -m 644 packaging/macos/sparkle_{feed,update}.py \
-  packaging/preview/macos/{build,preview}.py packaging/preview/trust/preview_source.py "$helper/"
-app="$HOME/Applications/Crossglide.app"
-python3 -I "$helper/sparkle_update.py" --app "$app" prepare
+app="$HOME/Applications/Crossglide.app"  # or /Applications/Crossglide.app
+export PATH="/opt/homebrew/opt/openssl@3/bin:/usr/local/opt/openssl@3/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+python3 -I -B "$app/Contents/Resources/updater/sparkle_update.py" --app "$app" prepare
 ```
-
-Use `Crossglide Test Updates` for a test installation. Either channel accepts
-the installed path above or `/Applications/Crossglide.app`. The user running
-the helper needs write access to the Applications directory containing the app.
 
 | Stage | Caller behavior |
 | --- | --- |
@@ -227,7 +228,9 @@ must roll back before the working version can be staged and started again.
 For native evidence, dispatch the Mac package workflow directly or run these
 commands in a logged-in Mac graphical session. The smoke builds the next patch
 version from a temporary copy of the checkout, adds disposable trust to both
-test versions and exercises the installed trays in isolated homes. The workflow
+test versions and exercises the installed trays in isolated homes. Its final
+upgrade enables automatic checks in the baseline tray and waits for that tray
+to stage, apply and relaunch the new version before testing login startup. The workflow
 retains the log as `Crossglide-Sparkle-smoke-RUN_ATTEMPT`.
 
 ```sh
