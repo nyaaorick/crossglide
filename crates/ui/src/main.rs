@@ -5,6 +5,8 @@
 // No console window in release builds on Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(any(target_os = "macos", test))]
+mod airplay;
 mod autostart;
 mod driver;
 #[cfg(target_os = "macos")]
@@ -420,6 +422,8 @@ struct Tray {
     #[cfg(target_os = "macos")]
     panel: MenuItem,
     #[cfg(target_os = "macos")]
+    airplay: MenuItem,
+    #[cfg(target_os = "macos")]
     input: macos::InputMenu,
     quit: MenuItem,
     shown: Option<View>,
@@ -459,6 +463,13 @@ impl Tray {
         #[cfg(target_os = "macos")]
         menu.append(&panel)?;
         #[cfg(target_os = "macos")]
+        let airplay = {
+            let (label, enabled) = airplay::Control::default().menu();
+            let item = MenuItem::new(label, enabled, None);
+            menu.append(&item)?;
+            item
+        };
+        #[cfg(target_os = "macos")]
         let input = macos::InputMenu::append(&menu)?;
         #[cfg(not(target_os = "macos"))]
         let peers = PeerMenu::append(&menu)?;
@@ -493,6 +504,8 @@ impl Tray {
             peers,
             #[cfg(target_os = "macos")]
             panel,
+            #[cfg(target_os = "macos")]
+            airplay,
             #[cfg(target_os = "macos")]
             input,
             quit,

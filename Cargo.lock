@@ -1411,6 +1411,7 @@ dependencies = [
  "objc2-foundation",
  "raw-window-handle",
  "tao",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
