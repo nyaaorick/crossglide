@@ -15,12 +15,17 @@ The screened versions of `cidermill-airplay` (0.2.8), `rairplay` (1.0.0), `rust-
 2. Follow the upstream 1.73.6 instructions for GCC, CMake, Ninja, libplist and GStreamer. Use the UCRT64 packages throughout. Install the GStreamer libav, good and bad plugin packages for playback.
 3. From the UxPlay 1.73.6 source, create a build directory and run `cmake ..` and `ninja` inside it. Install the executable in the UCRT64 bin directory as described upstream. Allow the receiver through Windows Firewall on the test LAN. [Upstream Windows build and runtime instructions](https://github.com/FDH2/UxPlay/blob/v1.73.6/README.md#building-uxplay-on-microsoft-windows-using-msys2-with-the-mingw-64-compiler)
 
-Start the receiver from an interactive PowerShell in the Crossglide checkout.
+For the installed Windows tray, point the user environment variable at the executable. Substitute your actual UCRT64 bin directory. The executable and its GStreamer runtime must be installed together as described upstream. Check that the Direct3D 11 video sink is available.
 
 ```powershell
-$env:CROSSGLIDE_UXPLAY = 'C:\msys64\ucrt64\bin\uxplay.exe'
-cargo run --locked -p crossglide-airplay -- start
+$bin = 'C:\msys64\ucrt64\bin'
+& "$bin\gst-inspect-1.0.exe" d3d11videosink
+[Environment]::SetEnvironmentVariable('CROSSGLIDE_UXPLAY', "$bin\uxplay.exe", 'User')
 ```
+
+Sign out and back in so the tray inherits the new environment. In the Windows tray choose **Start AirPlay receiver**. Reception and fullscreen both default to off. To open in fullscreen, check **Fullscreen mirroring** before starting. In windowed mode the Direct3D 11 sink supports Alt+Enter in the mirror window. To change the startup mode, stop the receiver first. If startup fails, use **Open log** and check the executable path, Bonjour service and GStreamer installation before retrying.
+
+For a foreground diagnostic in the same PowerShell, set `$env:CROSSGLIDE_UXPLAY = "$bin\uxplay.exe"` and run `cargo run --locked -p crossglide-airplay -- start` from the checkout with tray reception off.
 
 On a Mac receiver, install UxPlay and its GStreamer dependencies, then choose **Start AirPlay receiver** in the Crossglide menu. You can also run the installed app in Terminal.
 
@@ -35,12 +40,13 @@ The ready status means UxPlay has opened its listening sockets. Confirm LAN visi
 ## Connect, observe and stop
 
 1. Place an ordinary text document showing “First desktop” on the sending Mac. Select **Control Center → Screen Mirroring → Crossglide**. Cancel the first authorization prompt and check that the receiver shows no desktop.
-2. Select Crossglide again. When macOS prompts for the password, read the code from the foreground terminal or open the receiving Mac’s Crossglide menu. Enter that code on the sending Mac. UxPlay's `-pw` option requests a new code for each connection. Keep codes, keys and raw protocol output out of logs, screenshots and reports. [UxPlay authorization options](https://github.com/FDH2/UxPlay/blob/v1.73.6/README.md#usage)
+2. Select Crossglide again. When macOS prompts for the password, read the code from the foreground terminal or open the Crossglide menu on the receiving PC or Mac. Enter that code on the sending Mac. UxPlay's `-pw` option requests a new code for each connection. Keep codes, keys and raw protocol output out of logs, screenshots and reports. [UxPlay authorization options](https://github.com/FDH2/UxPlay/blob/v1.73.6/README.md#usage)
 3. Verify that the receiver window shows “First desktop”. Change the text to “Changed desktop” and verify the change on the receiver. Record the negotiated video format, the first and changed images cropped to the document, the sender OS build, receiver OS, UxPlay and GStreamer versions, Crossglide revision and executable paths. A connection or video-pipeline status alone is insufficient evidence of a displayed frame.
 4. Disconnect from Screen Mirroring. Change the document to “Reconnected desktop”, reconnect with the new code, and verify the first visible image in the new session. Repeat after interrupting the sender connection.
-5. Choose **Stop AirPlay receiver** in the Mac menu or press Ctrl+C in the foreground command. Check that the renderer and child exit, the service disappears, and the receiver ports can be reused. Start again and check for one Crossglide entry.
+5. On Windows, close the mirror window. Check that the desktop disappears and that the tray reflects the resulting session state. Reconnect from the Mac, restarting reception from the tray if the backend exited. Repeat with **Fullscreen mirroring** selected. Record whether the desktop updates and the window closes in each mode.
+6. Choose **Stop AirPlay receiver** in the tray or press Ctrl+C in the foreground command. Check that the renderer and child exit, the service disappears, and the receiver ports can be reused. Start again and check for one Crossglide entry.
 
-**Native observations for #12 — skipped on Linux.** This runner has no Mac Control Center sender or Windows graphical desktop. Sender cancellation, authorized first frame and format, changed desktop, first frame after reconnect, and the installed Windows GStreamer display remain unobserved.
+**Native observations for #4 and #12 — skipped on Linux.** This runner has no Mac Control Center sender or Windows graphical desktop. Sender cancellation, authorized first frame and format, changed desktop, first frame after reconnect, closing the mirror window, and windowed and fullscreen playback with the Windows Direct3D 11 sink remain unobserved.
 
 ## Linux verification for personal/v0.1.6
 
@@ -54,6 +60,10 @@ python3 scripts/verify_uxplay_linux.py target/debug/crossglide-airplay
 ```
 
 The check independently resolved Crossglide on a dynamic port. Two successive RTSP clients received `401 Unauthorized` and closed without supplying credentials. Crossglide reported the challenge and disconnect for each, with no video state or code in redirected output. SIGTERM removed the child and the service, and a wildcard socket rebound the port. A second start repeated the checks with SIGINT. Native rendering observations are listed above.
+
+The Windows tray change was also exercised with UxPlay 1.73.6 on the Linux runner using GStreamer 1.22.0, Xvfb and Avahi 0.8. The tray worker started the receiver, stopped it from the menu, started it again and waited for shutdown with the second receiver running. The foreground check repeated the two canceled challenges on each launch and confirmed service withdrawal and port reuse. On a configured Linux desktop, run the tray worker check with `cargo test --locked -p crossglide-ui tray_receiver_lifecycle -- --ignored`. Headless Linux needs a working display and video sink for UxPlay startup.
+
+The Windows MSI verification script drives the installed tray menu with a receiver fixture. It checks the Direct3D 11 launch arguments for both modes, per-connection password enforcement in the launch settings, reconnect, and child and port cleanup on stop and quit. Native sender and playback observations are tracked above.
 
 ## Packaged discovery check on macOS
 

@@ -355,21 +355,16 @@ impl MacTray {
         self.refresh(cx);
     }
 
-    fn show_airplay(&self) {
-        let (label, enabled) = self.airplay.menu();
-        self.tray.airplay.set_text(label);
-        self.tray.airplay.set_enabled(enabled);
-    }
-
     fn menu(&mut self, menu: MenuEvent, cx: &mut App) {
         if menu.id == *self.tray.panel.id() {
             self.open_panel(cx);
         } else if menu.id == *self.tray.airplay.id() {
             let events = self.events.clone();
-            self.airplay.toggle(self.dir.join("airplay"), move |event| {
-                let _ = events.send(Event::AirPlay(event));
-            });
-            self.show_airplay();
+            self.airplay
+                .toggle(self.dir.join("airplay"), false, move |event| {
+                    let _ = events.send(Event::AirPlay(event));
+                });
+            self.tray.show_airplay(&self.airplay);
         } else if let Some(target) = self.tray.input.target(&menu) {
             self.request(target, cx);
         } else if menu.id == *self.tray.quit.id() {
@@ -426,6 +421,7 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
             panel: None,
         };
         state.refresh(cx);
+        let update_exit = update::start(state.airplay.activity.clone());
         cx.set_global(state);
         cx.on_app_quit(|cx| {
             tracing::info!("quitting");
@@ -442,7 +438,7 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
                         Event::Menu(menu) => state.menu(menu, cx),
                         Event::AirPlay(event) => {
                             state.airplay.complete(event);
-                            state.show_airplay();
+                            state.tray.show_airplay(&state.airplay);
                         }
                         Event::Hint(hint) => state.hint.set(hint),
                     })
@@ -453,7 +449,6 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
             }
         })
         .detach();
-        let update_exit = update::start();
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(REFRESH).await;

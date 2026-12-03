@@ -1,6 +1,7 @@
 //! The tray exchanges requests and session events with its UxPlay worker.
 use crossglide_airplay::{Mirroring, SessionState};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot};
@@ -16,6 +17,58 @@ pub(super) enum Event {
 pub(super) struct Control {
     owner: Option<Owner>,
     phase: Phase,
+    pub(super) activity: Activity,
+}
+
+// The worker publishes activity before queuing menu events. The updater holds
+// the same lock when it commits exit after the helper's preflight.
+#[derive(Clone, Default)]
+pub(super) struct Activity(Arc<Mutex<ReceiverActivity>>);
+
+#[derive(Default, PartialEq)]
+enum ReceiverActivity {
+    #[default]
+    Idle,
+    Busy,
+    Exiting,
+}
+
+impl Activity {
+    fn set_busy(&self, busy: bool) -> bool {
+        let mut state = self.0.lock().unwrap();
+        if *state == ReceiverActivity::Exiting {
+            return false;
+        }
+        *state = if busy {
+            ReceiverActivity::Busy
+        } else {
+            ReceiverActivity::Idle
+        };
+        true
+    }
+
+    pub(super) fn idle(&self) -> bool {
+        *self.0.lock().unwrap() == ReceiverActivity::Idle
+    }
+
+    pub(super) fn commit_if_idle(
+        &self,
+        commit: impl FnOnce() -> std::io::Result<bool>,
+    ) -> std::io::Result<bool> {
+        let mut state = self.0.lock().unwrap();
+        if *state == ReceiverActivity::Idle && commit()? {
+            *state = ReceiverActivity::Exiting;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn observe(&self, state: SessionState) -> bool {
+        self.set_busy(!matches!(
+            state,
+            SessionState::Ready | SessionState::Disconnected
+        ))
+    }
 }
 
 #[derive(Default)]
@@ -28,7 +81,7 @@ enum Phase {
 }
 
 enum Request {
-    Start,
+    Start { fullscreen: bool },
     Stop,
 }
 
@@ -38,6 +91,11 @@ struct Owner {
 }
 
 impl Control {
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn can_select_mode(&self) -> bool {
+        matches!(self.phase, Phase::Off)
+    }
+
     pub(super) fn menu(&self) -> (String, bool) {
         let (label, enabled) = match &self.phase {
             Phase::Off => ("Start AirPlay receiver", true),
@@ -61,9 +119,17 @@ impl Control {
         (label.into(), enabled)
     }
 
-    pub(super) fn toggle(&mut self, dir: PathBuf, post: impl Fn(Event) + Send + 'static) {
+    pub(super) fn toggle(
+        &mut self,
+        dir: PathBuf,
+        fullscreen: bool,
+        post: impl Fn(Event) + Send + 'static,
+    ) {
         let (request, pending) = match self.phase {
-            Phase::Off => (Request::Start, Phase::Starting),
+            Phase::Off if self.activity.set_busy(true) => {
+                (Request::Start { fullscreen }, Phase::Starting)
+            }
+            Phase::Off => return,
             Phase::Starting | Phase::Running(_) => (Request::Stop, Phase::Stopping),
             Phase::Stopping => return,
         };
@@ -72,9 +138,10 @@ impl Control {
             .as_ref()
             .is_none_or(|owner| owner.requests.is_closed())
         {
-            match Owner::new(dir, post) {
+            match Owner::new(dir, self.activity.clone(), post) {
                 Ok(owner) => self.owner = Some(owner),
                 Err(error) => {
+                    self.activity.set_busy(false);
                     self.complete(Event::Failed(error.to_string()));
                     return;
                 }
@@ -84,6 +151,7 @@ impl Control {
         if owner.requests.send(request).is_ok() {
             self.phase = pending;
         } else {
+            self.activity.set_busy(false);
             self.complete(Event::Failed("receiver thread exited".into()));
         }
     }
@@ -120,7 +188,11 @@ impl Control {
 }
 
 impl Owner {
-    fn new(dir: PathBuf, post: impl Fn(Event) + Send + 'static) -> std::io::Result<Self> {
+    fn new(
+        dir: PathBuf,
+        activity: Activity,
+        post: impl Fn(Event) + Send + 'static,
+    ) -> std::io::Result<Self> {
         let (requests, mut incoming) = mpsc::unbounded_channel();
         let (finished, done) = oneshot::channel();
         thread::Builder::new()
@@ -129,10 +201,12 @@ impl Owner {
                 match Builder::new_current_thread().enable_all().build() {
                     Ok(runtime) => runtime.block_on(async {
                         while let Some(request) = incoming.recv().await {
-                            if matches!(request, Request::Stop) {
+                            let Request::Start { fullscreen } = request else {
                                 continue;
-                            }
-                            let result = run(&dir, &mut incoming, &post).await;
+                            };
+                            let result =
+                                run(&dir, fullscreen, &mut incoming, &activity, &post).await;
+                            activity.set_busy(false);
                             post(match result {
                                 Ok(()) => Event::Stopped,
                                 Err(error) => Event::Failed(format!("{error:#}")),
@@ -142,6 +216,7 @@ impl Owner {
                     Err(error) => {
                         if incoming.blocking_recv().is_some() {
                             drop(incoming);
+                            activity.set_busy(false);
                             post(Event::Failed(error.to_string()));
                         }
                     }
@@ -154,16 +229,19 @@ impl Owner {
 
 async fn run(
     dir: &Path,
+    fullscreen: bool,
     incoming: &mut mpsc::UnboundedReceiver<Request>,
+    activity: &Activity,
     post: &impl Fn(Event),
 ) -> anyhow::Result<()> {
-    let mut receiver = Mirroring::start(dir)?;
+    let mut receiver = Mirroring::start_with_fullscreen(dir, fullscreen)?;
     let result = loop {
         tokio::select! {
             biased;
             _ = incoming.recv() => break Ok(()),
             state = receiver.next_state() => match state {
-                Ok(state) => post(Event::Session(state)),
+                Ok(state) if activity.observe(state) => post(Event::Session(state)),
+                Ok(_) => break Ok(()),
                 Err(error) => break Err(error),
             }
         }
@@ -205,7 +283,7 @@ mod tests {
 
         fn click(&mut self, dir: &Path) {
             let sender = self.sender.clone();
-            self.control.toggle(dir.into(), move |event| {
+            self.control.toggle(dir.into(), false, move |event| {
                 let _ = sender.send(UiEvent::AirPlay(event));
             });
         }
@@ -254,12 +332,49 @@ mod tests {
             tray.click(&state);
             let event = tray.next();
             assert!(matches!(event, Event::Failed(_)));
+            assert!(tray.control.activity.idle());
             tray.control.complete(event);
             assert_eq!(tray.control.menu(), ("Start AirPlay receiver".into(), true));
             tray.switch_input();
         }
         tray.control.shutdown().await;
         Ok(())
+    }
+
+    #[test]
+    fn updater_rechecks_activity_after_preflight_and_blocks_reconnect_on_exit() {
+        let receiver = Control::default();
+        let updater = receiver.activity.clone();
+        assert!(updater.idle());
+        receiver.activity.set_busy(true);
+        assert!(
+            !updater
+                .commit_if_idle(|| panic!("starting receiver"))
+                .unwrap()
+        );
+        for _ in 0..2 {
+            receiver.activity.observe(SessionState::Ready);
+            assert!(updater.idle());
+            for state in [
+                SessionState::Connected,
+                SessionState::Authorized,
+                SessionState::Video,
+            ] {
+                assert!(receiver.activity.observe(state));
+                assert!(!updater.commit_if_idle(|| panic!("active session")).unwrap());
+            }
+            receiver.activity.observe(SessionState::Disconnected);
+            assert!(updater.idle());
+            assert!(!updater.commit_if_idle(|| Ok(false)).unwrap());
+        }
+        assert!(
+            updater
+                .commit_if_idle(|| Err(std::io::Error::other("helper exited")))
+                .is_err()
+        );
+        assert!(updater.commit_if_idle(|| Ok(true)).unwrap());
+        assert!(!receiver.activity.observe(SessionState::Connected));
+        assert!(!receiver.activity.set_busy(true));
     }
 
     #[test]

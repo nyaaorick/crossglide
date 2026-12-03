@@ -2,7 +2,7 @@
 mod mirroring;
 pub use mirroring::{Mirroring, PairingCode, SessionState};
 mod command;
-pub use command::run_command;
+pub use command::{default_state_dir, run_command};
 
 use anyhow::{Context, Result, ensure};
 #[cfg(target_os = "macos")]

@@ -71,7 +71,7 @@ try {
     foreach ($enabled in @($true, $false)) {
         $transition = if ($enabled) { 'enable' } else { 'disable' }
         try {
-            python packaging/windows/toggle-login.py $tray.Id
+            python packaging/windows/tray_menu.py $tray.Id "Start at login"
             if ($LASTEXITCODE) { throw "Installed tray menu failed to $transition Start at login" }
             Wait-For {
                 if ($enabled) { (LoginCommand) -ceq "`"$exe`"" }
@@ -89,6 +89,9 @@ try {
     $tray.Kill()
     $tray.WaitForExit()
 }
+
+python -B packaging/windows/verify_airplay.py $exe $log
+if ($LASTEXITCODE) { throw 'Installed AirPlay tray verification failed' }
 
 # 两个独立身份互相固定指纹；托盘继续从安装版的默认配置目录读取设置。
 $agent = Resolve-Path 'target/x86_64-pc-windows-msvc/release/crossglide-agent.exe'

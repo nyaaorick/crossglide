@@ -7,6 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
 
+use crate::airplay::Activity;
 use anyhow::{Context, Result, ensure};
 use crossglide_agent::touch;
 use tracing::{error, info};
@@ -114,7 +115,7 @@ impl Installation {
         }
     }
 
-    fn apply_if_idle(&self) -> Result<bool> {
+    fn apply_if_idle(&self, receiver: &Activity) -> Result<bool> {
         let mut command = self.command()?;
         #[cfg(unix)]
         {
@@ -141,8 +142,8 @@ impl Installation {
                 return Ok(false);
             }
             let mut request = child.stdin.take().expect("piped stdin");
-            Ok(touch::with_idle_update_exit(|| {
-                request.write_all(b"apply\n")
+            Ok(receiver.commit_if_idle(|| {
+                touch::with_idle_update_exit(|| request.write_all(b"apply\n"))
             })?)
         })();
         if !matches!(result, Ok(true)) {
@@ -154,13 +155,13 @@ impl Installation {
         result
     }
 
-    fn cycle(&self) -> Result<bool> {
+    fn cycle(&self, receiver: &Activity) -> Result<bool> {
         if !self.check()? {
             return Ok(false);
         }
         info!("personal preview is staged");
         while self.enabled() {
-            if touch::update_idle() && self.apply_if_idle()? {
+            if receiver.idle() && touch::update_idle() && self.apply_if_idle(receiver)? {
                 return Ok(true);
             }
             thread::sleep(IDLE_POLL);
@@ -169,7 +170,7 @@ impl Installation {
     }
 }
 
-pub(super) fn start() -> Receiver<()> {
+pub(super) fn start(receiver: Activity) -> Receiver<()> {
     let (exit, requests) = mpsc::channel();
     if let Some(installation) = Installation::locate().filter(Installation::enabled) {
         let worker = thread::Builder::new()
@@ -185,7 +186,7 @@ pub(super) fn start() -> Receiver<()> {
                 thread::sleep(first_check);
                 while installation.enabled() {
                     match installation
-                        .cycle()
+                        .cycle(&receiver)
                         .context("background personal preview update")
                     {
                         Ok(true) => {
