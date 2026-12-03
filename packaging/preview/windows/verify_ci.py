@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[3]
 VERSIONS = ("0.250.1", "0.250.2")
 
 
-def publish_fixtures(directory):
+def publish_fixtures(directory, versions=VERSIONS):
     repo = directory / "publisher"
     subprocess.run(["git", "-c", "core.autocrlf=false", "clone", "--quiet",
                     "--no-tags", str(ROOT), str(repo)], check=True)
@@ -28,7 +28,7 @@ def publish_fixtures(directory):
     git("config", "gpg.format", "ssh")
     git("config", "user.signingkey", key.as_posix())
     git("config", "core.autocrlf", "false")
-    for version in VERSIONS:
+    for version in versions:
         manifest = repo / "Cargo.toml"
         lock = repo / "Cargo.lock"
         contents = manifest.read_text("utf-8")
