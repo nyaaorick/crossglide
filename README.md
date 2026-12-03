@@ -79,7 +79,7 @@ Settings live in `agent.toml` in `~/Library/Application Support/crossglide` on t
 
 ## AirPlay discovery
 
-Discovery is off by default. On a Mac with Crossglide installed in Applications, run `/Applications/Crossglide.app/Contents/MacOS/crossglide airplay start` to advertise Crossglide over Bonjour and listen for TCP connections. Press Ctrl+C to withdraw the service. The installed app runs the listener in process. System pairing, video and a tray switch are still pending. See the [commands and Mac test results](docs/airplay.md).
+On the Mac, choose **Start AirPlay receiver** in the Crossglide menu to advertise over Bonjour and listen for TCP connections. Choose **Stop AirPlay receiver** to withdraw the service. Discovery starts off each time you open Crossglide. System pairing and video are planned. See the [receiver commands and verification results](docs/airplay.md).
 
 ## Repository
 
