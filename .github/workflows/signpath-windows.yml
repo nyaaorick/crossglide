@@ -1,0 +1,144 @@
+name: Request member-approved Windows release signatures
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full reviewed commit at the tip of protected main
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  APPROVED_COMMIT: ${{ inputs.commit }}
+
+jobs:
+  build:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'nyaaorick/crossglide' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.sha == inputs.commit && vars.SIGNPATH_RELEASE_ENABLED == 'true'
+    runs-on: windows-2022
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+      run_attempt: ${{ steps.build.outputs.run_attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: build
+        name: Build the locked Windows tray
+        shell: pwsh
+        run: |
+          python -B packaging/windows/signpath.py build target/signpath/build/crossglide.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash target/signpath/build/crossglide.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$digest" >> $env:GITHUB_OUTPUT
+          "run_attempt=$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signpath-exe-input-${{ github.run_attempt }}
+          path: target/signpath/build/crossglide.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    if: needs.build.outputs.run_attempt == github.run_attempt
+    environment: signpath-release
+    runs-on: windows-2022
+    timeout-minutes: 150
+    permissions:
+      actions: read
+      contents: read
+    env:
+      DOTNET_ROLL_FORWARD: Major
+      EXE_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+      EXE_SHA256: ${{ needs.build.outputs.sha256 }}
+      SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT }}
+      SIGNPATH_POLICY: ${{ vars.SIGNPATH_POLICY }}
+      SIGNPATH_PUBLISHER: ${{ vars.SIGNPATH_PUBLISHER }}
+      SIGNPATH_EXE_CONFIGURATION: ${{ vars.SIGNPATH_EXE_CONFIGURATION }}
+      SIGNPATH_MSI_CONFIGURATION: ${{ vars.SIGNPATH_MSI_CONFIGURATION }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Configure the signing and packaging tools
+        shell: pwsh
+        run: |
+          if ($env:EXE_ARTIFACT_ID -notmatch '^[1-9][0-9]*$') { throw 'Missing build artifact ID' }
+          if (!$env:SIGNPATH_EXE_CONFIGURATION -or !$env:SIGNPATH_MSI_CONFIGURATION) { throw 'Missing SignPath artifact configuration' }
+          rustup component add rust-docs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet tool install wix --version 4.0.6 --tool-path "$env:RUNNER_TEMP\wix"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$env:RUNNER_TEMP\wix" >> $env:GITHUB_PATH
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (!$tool) { throw 'Windows SDK signing tool is missing' }
+          $tool.DirectoryName >> $env:GITHUB_PATH
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
+          path: target/signpath/build
+      - run: python -B packaging/release/windows/signing.py prepare-exe
+      - name: Request the member's approval for the EXE
+        id: exe
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
+          artifact-configuration-slug: ${{ env.SIGNPATH_EXE_CONFIGURATION }}
+          github-artifact-id: ${{ needs.build.outputs.artifact_id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: target/signpath/signed-exe
+      - name: Verify the approved EXE and package it
+        id: package
+        env:
+          EXE_REQUEST_ID: ${{ steps.exe.outputs.signing-request-id }}
+        run: python -B packaging/release/windows/signing.py accept-exe
+      - id: msi_input
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signpath-msi-input-${{ github.run_attempt }}
+          path: target/signpath/package/Crossglide.msi
+          if-no-files-found: error
+          retention-days: 1
+      - env:
+          EXE_REQUEST_ID: ${{ steps.exe.outputs.signing-request-id }}
+          MSI_SHA256: ${{ steps.package.outputs.sha256 }}
+          MSI_ARTIFACT_ID: ${{ steps.msi_input.outputs.artifact-id }}
+        run: python -B packaging/release/windows/signing.py prepare-msi
+      - name: Request the member's approval for the MSI
+        id: msi
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
+          artifact-configuration-slug: ${{ env.SIGNPATH_MSI_CONFIGURATION }}
+          github-artifact-id: ${{ steps.msi_input.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: target/signpath/signed-msi
+      - name: Verify the signed MSI and its extracted tray and record the final digest
+        env:
+          EXE_REQUEST_ID: ${{ steps.exe.outputs.signing-request-id }}
+          MSI_SHA256: ${{ steps.package.outputs.sha256 }}
+          MSI_ARTIFACT_ID: ${{ steps.msi_input.outputs.artifact-id }}
+          MSI_REQUEST_ID: ${{ steps.msi.outputs.signing-request-id }}
+        run: python -B packaging/release/windows/signing.py accept-msi
