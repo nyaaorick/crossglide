@@ -1401,6 +1401,7 @@ dependencies = [
  "crossglide-audio",
  "crossglide-touch",
  "dirs 7.0.0",
+ "embed-resource",
  "gpui",
  "objc2",
  "objc2-app-kit",

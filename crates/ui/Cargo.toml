@@ -54,3 +54,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.56"
+
+[build-dependencies]
+embed-resource = "3"

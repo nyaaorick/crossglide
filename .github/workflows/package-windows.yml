@@ -93,5 +93,8 @@ jobs:
         run: |
           $run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
           "Verified commit $env:HEAD_SHA in [installer run $env:GITHUB_RUN_ID]($run)." >> $env:GITHUB_STEP_SUMMARY
+          $manifest = Get-Content (Get-ChildItem target/package-windows/*.json).FullName -Raw | ConvertFrom-Json
+          "The MSI and installed tray both report Crossglide $($manifest.version) for $($manifest.target)." >> $env:GITHUB_STEP_SUMMARY
+          "MSI SHA-256: $($manifest.sha256). Signed tray SHA-256: $($manifest.exe_sha256)." >> $env:GITHUB_STEP_SUMMARY
           "Start at login enabled with Run value '`"$env:LOCALAPPDATA\Crossglide\crossglide.exe`"', then disabled with the value absent." >> $env:GITHUB_STEP_SUMMARY
           "Signing, Start menu launch, pairing, driver verification, upgrade, uninstall and checksum metadata upload passed." >> $env:GITHUB_STEP_SUMMARY

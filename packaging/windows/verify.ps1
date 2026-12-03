@@ -25,6 +25,31 @@ function CheckSignature($file) {
         throw "签名验证失败：$file"
     }
 }
+function Read-MsiValue($database, $query) {
+    $view = $database.OpenView($query)
+    try {
+        $view.Execute()
+        $record = $view.Fetch()
+        if (!$record) { throw "Missing MSI record for $query" }
+        $record.StringData(1)
+    } finally {
+        $view.Close()
+    }
+}
+function CheckProductIdentity {
+    $db = $installer.OpenDatabase($msi, 0)
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+    $properties = @{
+        msi_name = Read-MsiValue $db "SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductName'"
+        msi_version = Read-MsiValue $db "SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductVersion'"
+        tray_file_version = Read-MsiValue $db "SELECT ``Version`` FROM ``File`` WHERE ``File`` = 'TrayExe'"
+        exe_name = $info.ProductName
+        exe_version = $info.ProductVersion
+        exe_numeric_version = ($info.ProductMajorPart, $info.ProductMinorPart, $info.ProductBuildPart, $info.ProductPrivatePart) -join '.'
+    }
+    $properties | ConvertTo-Json | python -B packaging/windows/verify_identity.py ($manifestFiles[0].FullName) $msi $exe
+    if ($LASTEXITCODE) { throw 'Windows release product identity verification failed' }
+}
 function Invoke-Msi($operation, $file) {
     $log = Join-Path $env:TEMP "crossglide-msi.log"
     $process = Start-Process msiexec.exe -ArgumentList "$operation `"$file`" /qn /norestart /l*v `"$log`"" -Wait -PassThru
@@ -38,6 +63,7 @@ if ((Test-Path $exe) -or (Test-Path $link) -or (Test-Path $marker) -or
 CheckSignature $msi
 Invoke-Msi /i $msi
 CheckSignature $exe
+CheckProductIdentity
 if ((LoginCommand) -or (Get-ItemPropertyValue $marker Executable) -ne $exe) {
     throw '首次安装的登录设置或程序路径不正确'
 }
@@ -160,6 +186,7 @@ Invoke-Msi /i $previous
 Set-ItemProperty $runKey Crossglide '"C:\旧目录\crossglide.exe"'
 Invoke-Msi /i $msi
 CheckSignature $exe
+CheckProductIdentity
 $products = @($installer.RelatedProducts($upgradeCode))
 if ($products.Count -ne 1 -or $installer.ProductInfo($products[0], 'VersionString') -ne $manifest.version) {
     throw '升级后注册的 MSI 产品数量或版本不正确'
