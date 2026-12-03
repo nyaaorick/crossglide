@@ -107,6 +107,10 @@ pub struct Mirroring {
 
 impl Mirroring {
     pub fn start(dir: &Path) -> Result<Self> {
+        Self::start_with_fullscreen(dir, false)
+    }
+
+    pub fn start_with_fullscreen(dir: &Path, fullscreen: bool) -> Result<Self> {
         let program = std::env::var_os("CROSSGLIDE_UXPLAY");
         if let Some(path) = program.as_ref() {
             ensure!(
@@ -114,10 +118,10 @@ impl Mirroring {
                 "CROSSGLIDE_UXPLAY must be an absolute executable path"
             );
         }
-        Self::launch(dir, program.unwrap_or_else(|| OsString::from("uxplay")))
+        Self::launch(dir, program.unwrap_or_else(|| "uxplay".into()), fullscreen)
     }
 
-    fn launch(dir: &Path, program: OsString) -> Result<Self> {
+    fn launch(dir: &Path, program: OsString, fullscreen: bool) -> Result<Self> {
         let lock = lock_directory(dir)?;
         let dir = dir.canonicalize()?;
         // Ignore personal uxplayrc options (including dumps, static passwords
@@ -131,6 +135,13 @@ impl Mirroring {
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(windows)]
+        // Selecting the sink explicitly also enables Alt+Enter in windowed mode.
+        // Close the window after a lost sender's feedback timeout.
+        cmd.args(["-vs", "d3d11videosink", "-nofreeze"]);
+        if fullscreen {
+            cmd.arg("-fs");
+        }
         #[cfg(unix)]
         let output = {
             // UxPlay uses C stdio. A private terminal makes each status/PIN
@@ -233,6 +244,41 @@ impl Mirroring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restart_in_either_display_mode_after_receiver_exit() -> Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let dir = tempfile::tempdir()?;
+        let program = dir.path().join("receiver fixture");
+        fs::write(
+            &program,
+            r#"#!/bin/sh
+printf '%s\n' "$@" > launch-args
+echo 'Initialized server socket(s)'
+if [ -e stay-open ]; then exec sleep 60; fi
+"#,
+        )?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        for fullscreen in [false, true] {
+            if fullscreen {
+                fs::write(dir.path().join("stay-open"), "")?;
+            }
+            let mut receiver = Mirroring::launch(dir.path(), program.clone().into(), fullscreen)?;
+            assert_eq!(receiver.next_state().await?, SessionState::Ready);
+            let args = fs::read_to_string(dir.path().join("launch-args"))?;
+            assert!(args.lines().any(|arg| arg == "-pw"));
+            assert_eq!(args.lines().any(|arg| arg == "-fs"), fullscreen);
+            if !fullscreen {
+                assert!(receiver.next_state().await.is_err());
+            }
+            receiver.stop().await?;
+        }
+        // Both an unexpected exit and an explicit stop release the receiver lock.
+        let _lock = lock_directory(dir.path())?;
+        Ok(())
+    }
 
     #[test]
     fn session_requires_new_authorization_after_disconnect() {
