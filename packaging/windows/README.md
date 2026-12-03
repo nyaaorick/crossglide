@@ -27,7 +27,7 @@ $env:CROSSGLIDE_TIMESTAMP_URL = '<证书提供方的 RFC 3161 时间戳 URL>'
 python packaging/windows/package.py
 ```
 
-正式构建需要带代码签名用途的受信任 Authenticode 证书，构建账户须能通过 Windows 证书存储访问其私钥。指纹选择证书，时间戳服务为 EXE 和 MSI 的 SHA-256 签名盖章。私钥由发布环境管理。内嵌驱动沿用仓库中的签名和信任流程，详情见[驱动安装设计](../../docs/DESIGN.md#installing-the-driver-from-the-tray)。
+The local packager selects a code-signing certificate in the Windows certificate store by thumbprint. The optional RFC 3161 service timestamps the EXE and MSI signatures. For Foundation releases, follow the [protected SignPath configuration and approval commands](../../docs/RELEASING.md). The embedded driver uses its own [driver installation and trust process](../../docs/DESIGN.md#installing-the-driver-from-the-tray).
 
 脚本从 Cargo 读取版本，按锁文件构建 `x86_64-pc-windows-msvc`。现有驱动包支持 AMD64。MSI 使用固定的 UpgradeCode，每次发布递增三段数字版本。脚本先签名托盘程序，再封装、签名并验证 MSI。产物位于 `target/package-windows/`，包含 `Crossglide-<版本>-windows-x86_64.msi`、同名 MSI 的 `.sha256` 和记录版本、架构、Rust 目标、UpgradeCode、文件名与摘要的 JSON。
 

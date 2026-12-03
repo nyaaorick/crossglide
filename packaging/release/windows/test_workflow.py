@@ -118,7 +118,7 @@ class SignPathWorkflow(unittest.TestCase):
         for condition in ("github.event_name == 'workflow_dispatch'",
                           "github.repository == 'nyaaorick/crossglide'",
                           "github.ref == 'refs/heads/main'", "github.ref_protected",
-                          "github.sha == inputs.commit", "vars.SIGNPATH_RELEASE_ENABLED == 'true'"):
+                          "github.sha == inputs.commit", "vars.SIGNPATH_RELEASE_COMMIT == github.sha"):
             self.assertIn(condition, self.build["if"].split(" && "))
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
         self.assertNotIn("environment", self.build)

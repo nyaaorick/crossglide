@@ -9,6 +9,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import tempfile
+import tomllib
 import unittest
 import uuid
 from unittest.mock import patch
@@ -52,7 +53,9 @@ class FixtureService:
 
 
 PUBLISHER = "CN=Crossglide Fixture"
-EXE_CONTENT = b"ProductName=Crossglide\nProductVersion=0.1.5\n" + gate.FIXTURE
+with (gate.ROOT / "Cargo.toml").open("rb") as manifest:
+    VERSION = tomllib.load(manifest)["workspace"]["package"]["version"]
+EXE_CONTENT = f"ProductName=Crossglide\nProductVersion={VERSION}\n".encode() + gate.FIXTURE
 
 
 class SigningRelease(unittest.TestCase):
@@ -97,16 +100,18 @@ class SigningRelease(unittest.TestCase):
             exe, msi = paths
             msi.parent.mkdir(exist_ok=True)
             msi.write_bytes(json.dumps({
-                "product": "Crossglide", "version": "0.1.5",
+                "product": "Crossglide", "version": VERSION,
                 "exe": base64.b64encode(exe.read_bytes()).decode(),
             }).encode())
         elif command == "verify-msi":
-            msi, exe = paths
+            msi, exe, unsigned = paths
             package = json.loads(self.service.payload(msi, PUBLISHER))
-            if (package["product"], package["version"]) != ("Crossglide", "0.1.5"):
+            if (package["product"], package["version"]) != ("Crossglide", VERSION):
                 raise ValueError("Wrong fixture MSI product")
             if base64.b64decode(package["exe"]) != exe.read_bytes():
                 raise ValueError("Wrong packaged executable")
+            if package != json.loads(unsigned.read_bytes()):
+                raise ValueError("Wrong signed installer content")
             if self.service.payload(exe, PUBLISHER) != EXE_CONTENT:
                 raise ValueError("Wrong extracted fixture executable")
         else:
@@ -229,6 +234,15 @@ class SigningRelease(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fixture executable"):
             self.phase("accept-exe")
         self.assertFalse(self.package.exists())
+
+    def test_same_publisher_signed_a_different_installer(self):
+        self.package_signed_exe()
+        self.request("msi")
+        other = json.loads(self.package.read_bytes())
+        other["other_file"] = "unexpected"
+        self.signed_msi.write_bytes(self.service.sign(PUBLISHER, json.dumps(other).encode()))
+        with self.assertRaisesRegex(ValueError, "installer content"):
+            self.phase("accept-msi")
 
     def test_valid_outer_signature_but_wrong_packaged_exe(self):
         self.package_signed_exe()
