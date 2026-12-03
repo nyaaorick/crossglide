@@ -85,12 +85,12 @@ function Assert-Installed($version) {
 function Read-MsiValue($db, $query) {
     $view = $db.OpenView($query)
     try {
-        $view.Execute()
+        [void]$view.Execute()
         $record = $view.Fetch()
         if (!$record) { throw "Missing MSI field: $query" }
         $record.StringData(1)
     } finally {
-        $view.Close()
+        [void]$view.Close()
         if ($record) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($record) }
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
     }
@@ -180,6 +180,19 @@ function Save-State($state) {
     } finally { [IO.File]::Delete($tmp) }
 }
 
+function Remove-UnusedPackages {
+    # Read the durable journal under the transaction lock, even after an operation failed.
+    $state = if ([IO.File]::Exists($journal)) { [IO.File]::ReadAllText($journal) | ConvertFrom-Json }
+    if ($state -and $state.phase -notin 'current', 'staged', 'pending') { return }
+    $keep = @($state.current.sha256, $state.candidate.sha256)
+    foreach ($file in [IO.Directory]::EnumerateFiles($root, '*.msi')) {
+        $stem = [IO.Path]::GetFileNameWithoutExtension($file)
+        if ($stem -cmatch '\A[0-9a-f]{64}\z' -and $stem -notin $keep) { [IO.File]::Delete($file) }
+        # A killed download has no journal reference and never reached Windows Installer.
+        if ($stem -cmatch '\Adownload-[a-f0-9-]{36}\z') { [IO.File]::Delete($file) }
+    }
+}
+
 function Wait-InstalledExit {
     do {
         $busy = $false
@@ -265,7 +278,10 @@ function Prepare-Update($state) {
     } elseif ($state.current.version -ceq $InstalledVersion) {
         $current = $state.current
         (Open-Package $current $registration).Dispose()
-    } else { throw 'Prepare requires the original signed MSI for recovery' }
+    } elseif (!$TestThumbprint) {
+        $original = "https://github.com/nyaaorick/crossglide/releases/download/v$InstalledVersion/Crossglide-$InstalledVersion-windows-x86_64.msi"
+        $current = Save-Package $original $InstalledVersion $null $registration
+    } else { throw 'Prepare requires the original signed fixture MSI for recovery' }
 
     $source = if ($Manifest -match '^https://') { [Uri]::new([Uri]$Manifest, $asset.file).AbsoluteUri }
               else { Join-Path (Split-Path ([IO.Path]::GetFullPath($Manifest))) $asset.file }
@@ -358,7 +374,10 @@ function Invoke-InstalledUpdate {
             Assert-Installed $InstalledVersion
         } else { throw 'Unknown update operation' }
         return 0
-    } finally { $lock.Dispose() }
+    } finally {
+        try { Remove-UnusedPackages } catch { Write-Warning "MSI cache cleanup failed: $_" }
+        $lock.Dispose()
+    }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
