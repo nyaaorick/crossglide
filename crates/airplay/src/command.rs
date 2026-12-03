@@ -1,8 +1,8 @@
-use crate::Receiver;
+use crate::{Mirroring, Receiver, SessionState};
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
-use std::io::{Write, stdout};
-use std::path::PathBuf;
+use std::io::{IsTerminal, Write, stderr, stdout};
+use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
@@ -24,21 +24,62 @@ fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn run_command(usage: &str, mut args: impl Iterator<Item = OsString>) -> Result<()> {
+    let usage = format!("Usage: {usage} <start|discover> [state-directory]");
     let Some(command) = args.next() else {
-        println!("Usage: {usage} start [state-directory]");
+        writeln!(stdout(), "{usage}")?;
         return Ok(());
     };
     let state_dir = args.next().map(PathBuf::from);
-    if command != "start" || args.next().is_some() {
-        bail!("Usage: {usage} start [state-directory]");
+    if (command != "start" && command != "discover") || args.next().is_some() {
+        bail!("{usage}");
     }
     let dir = state_dir
         .or_else(|| dirs::data_local_dir().map(|p| p.join("crossglide/airplay")))
         .context("could not locate the user data directory")?;
     let interrupt = stop_signal()?;
+    if command == "discover" {
+        discover(&dir, interrupt).await?;
+    } else {
+        mirror(&dir, interrupt).await?;
+    }
+    writeln!(stdout(), "Receiver stopped.")?;
+    Ok(())
+}
+
+async fn mirror(dir: &Path, interrupt: impl Future<Output = ()>) -> Result<()> {
+    let mut receiver = Mirroring::start(dir)?;
+    tokio::pin!(interrupt);
+    let session = async {
+        writeln!(stdout(), "Starting UxPlay. Press Ctrl+C to stop.")?;
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut interrupt => return Ok(()),
+                state = receiver.next_state() => match state? {
+                    SessionState::Pairing(code) => {
+                        writeln!(stdout(), "AirPlay session: waiting for authorization.")?;
+                        let mut terminal = stderr();
+                        if terminal.is_terminal() {
+                            writeln!(terminal, "Enter this code on the sender: {}", code.as_str())?;
+                        }
+                    }
+                    state => writeln!(stdout(), "AirPlay session: {state:?}")?,
+                },
+            }
+        }
+    }
+    .await;
+    session.and(receiver.stop().await)
+}
+
+async fn discover(dir: &Path, interrupt: impl Future<Output = ()>) -> Result<()> {
     tokio::pin!(interrupt);
     let mut receiver = Receiver::default();
-    let port = receiver.start(&dir).await?;
+    let port = tokio::select! {
+        biased;
+        _ = &mut interrupt => return Ok(()),
+        port = receiver.start(dir) => port?,
+    };
     writeln!(
         stdout(),
         "Crossglide is listening on TCP {port}. Press Ctrl+C to stop."
@@ -53,7 +94,5 @@ pub async fn run_command(usage: &str, mut args: impl Iterator<Item = OsString>) 
             }
         }
     }
-    receiver.stop()?;
-    println!("Receiver stopped.");
-    Ok(())
+    receiver.stop()
 }

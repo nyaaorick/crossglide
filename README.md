@@ -77,9 +77,9 @@ Both tray icons turn green when they're connected, and PC audio starts playing o
 
 Settings live in `agent.toml` in `~/Library/Application Support/crossglide` on the Mac and `%APPDATA%\crossglide` on the PC (`[touch] edges`, `hotkey`, and whether the Command key acts as Windows or Ctrl). Logs are in `agent.log` beside it.
 
-## AirPlay discovery
+## AirPlay screen mirroring
 
-On the Mac, choose **Start AirPlay receiver** in the Crossglide menu to advertise over Bonjour and listen for TCP connections. Choose **Stop AirPlay receiver** to withdraw the service. Discovery starts off each time you open Crossglide. System pairing and video are planned. See the [receiver commands and verification results](docs/airplay.md).
+Install UxPlay 1.73.6 on the receiving computer. Run `cargo run --locked -p crossglide-airplay -- start` there, or choose **Start AirPlay receiver** in the Mac menu. On the sending Mac, choose **Control Center → Screen Mirroring → Crossglide** and enter the code shown on the receiver. UxPlay opens the mirror window. See the [Windows setup, receiver commands and verification record](docs/airplay.md).
 
 ## Repository
 

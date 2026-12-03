@@ -36,9 +36,9 @@ Crossglide supports exactly one setup: a Mac controls one Windows PC. Anything t
 
 ## Architecture
 
-One Rust workspace holds everything. The two machines run the same agent and the same tray app, which differ only in their platform modules. There's no second language and no helper process: the agent runs inside the tray app.
+One Rust workspace holds everything. The two machines run the same agent and the same tray app, which differ only in their platform modules. The agent runs inside the tray app.
 
-The Mac menu, the installed executable’s `airplay start` command and the standalone source command use the same Rust `Receiver`. On the first menu request, the tray creates a dedicated thread with a current-thread Tokio runtime. That thread owns the receiver across starts and stops. It waits for either a tray request or an incoming connection and posts results to the GPUI `MacTray` event loop. Starting it locks the state directory, loads a persistent device ID, binds an IPv4 TCP listener and registers its port with Bonjour. On macOS it waits for the system DNS-SD registration response on each active IPv4 LAN interface. The command reports the peer address of each accepted connection and closes the stream. System pairing and media handling belong after that accept boundary. The agent still uses its own UDP discovery for the QUIC side channel. See the [receiver interfaces and lifecycle](airplay.md).
+The Mac menu and the foreground `airplay start` command supervise a separately installed UxPlay process. It advertises the endpoint, accepts the sender, checks the connection code and renders the video with GStreamer. The tray's receiver thread forwards session changes to the GPUI event loop. Crossglide retains its in-process discovery probe under `airplay discover`. The agent uses its own UDP discovery for the QUIC side channel. See the [AirPlay receiver lifecycle](airplay.md).
 
 ```mermaid
 flowchart LR

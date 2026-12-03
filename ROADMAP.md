@@ -45,7 +45,7 @@ Each milestone lists its tasks and a **Done when** condition. A milestone is fin
 ### AirPlay screen mirroring
 
 - **Discovery (#10).** The packaged macOS app has been tested for Bonjour publication and withdrawal on Wi-Fi, TCP acceptance, cleanup after failure and stable identity across restarts. #28 tracks the four Control Center observations on an authorized Mac: appearance, a connection on selection, disappearance on stop and a single entry after restart. See the [Mac test record](docs/airplay.md).
-- #12 tracks the first frame after system authorization. #13 tracks extended desktop operation.
+- **Mirroring (#12).** The preview supervises a separately installed UxPlay receiver for system authorization and video rendering. Native Mac-to-PC frame and reconnect checks are pending. #13 tracks extended desktop operation.
 
 ## M0: Workspace
 

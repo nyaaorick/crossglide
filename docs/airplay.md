@@ -1,62 +1,77 @@
-# AirPlay discovery on macOS
+# AirPlay screen mirroring
 
-Opening Crossglide leaves discovery off. Choose **Start AirPlay receiver** in the Mac menu. Once Bonjour confirms registration, the action changes to **Stop AirPlay receiver**. The tray logs its listening port and each accepted TCP peer in `agent.log` (choose **Open log**). Stop withdraws the service and releases the port. If startup fails, check the log, correct the cause, and choose **Start AirPlay receiver** again.
+For personal/v0.1.6, Crossglide runs UxPlay 1.73.6 as a separate, locally installed executable.
 
-To run discovery from Terminal with Crossglide installed in Applications, use the foreground command below.
+| Component | Interface and ownership |
+| --- | --- |
+| Crossglide (`0BSD`) | Starts and stops one receiver process, reports session state and displays the access code locally. |
+| [UxPlay 1.73.6](https://github.com/FDH2/UxPlay/tree/v1.73.6) (main program GPL-3.0-or-later) | Owns Bonjour publication, sender authorization and the network sockets. Its GStreamer pipeline decodes and renders the mirror window. The user installs UxPlay separately. |
+
+The screened versions of `cidermill-airplay` (0.2.8), `rairplay` (1.0.0), `rust-airplay` (0.3.2) and `shairplay` (0.13.0) remain excluded.
+
+## Set up the receiver on Windows
+
+1. Install Apple's Bonjour SDK for Windows 3.0 and the Bonjour service. Install MSYS2, run `pacman -Syu` and open its UCRT64 shell.
+2. Follow the upstream 1.73.6 instructions for GCC, CMake, Ninja, libplist and GStreamer. Use the UCRT64 packages throughout. Install the GStreamer libav, good and bad plugin packages for playback.
+3. From the UxPlay 1.73.6 source, create a build directory and run `cmake ..` and `ninja` inside it. Install the executable in the UCRT64 bin directory as described upstream. Allow the receiver through Windows Firewall on the test LAN. [Upstream Windows build and runtime instructions](https://github.com/FDH2/UxPlay/blob/v1.73.6/README.md#building-uxplay-on-microsoft-windows-using-msys2-with-the-mingw-64-compiler)
+
+Start the receiver from an interactive PowerShell in the Crossglide checkout.
+
+```powershell
+$env:CROSSGLIDE_UXPLAY = 'C:\msys64\ucrt64\bin\uxplay.exe'
+cargo run --locked -p crossglide-airplay -- start
+```
+
+On a Mac receiver, install UxPlay and its GStreamer dependencies, then choose **Start AirPlay receiver** in the Crossglide menu. You can also run the installed app in Terminal.
 
 ```sh
 /Applications/Crossglide.app/Contents/MacOS/crossglide airplay start
 ```
 
-The installed executable runs the receiver in the foreground. It requires neither Cargo nor UxPlay. Omit `start` to print usage and exit. Append a state directory after `start` to isolate a run. The default is `crossglide/airplay` under the user's local data directory. From a source checkout, `cargo run --locked -p crossglide-airplay -- start` calls the same implementation.
+Crossglide uses `CROSSGLIDE_UXPLAY` when set and otherwise looks for `uxplay` on its process search path. A tray launched by the desktop may have a different search path from your shell. The foreground commands take an optional state directory after `start`. The default is `crossglide/airplay` under the user's local data directory. Use one receiver on the test LAN.
 
-Start allocates a free IPv4 TCP port and announces one `Crossglide._airplay._tcp.local.` service. The TXT record contains the persisted six-byte `deviceid` and `features=0x0`. The command prints each accepted peer's address and closes the stream. Press Ctrl+C to stop. On Unix, SIGTERM also withdraws the service. Restart with the same state directory to retain the device ID.
+The ready status means UxPlay has opened its listening sockets. Confirm LAN visibility from the sender's mirroring list. A connection indicates a TCP client. The video status indicates that a decrypted video buffer reached the GStreamer pipeline. The renderer window provides the evidence of successful decoding.
 
-## Receiver ownership
+## Connect, observe and stop
 
-| Component | Interface and ownership |
-| --- | --- |
-| Crossglide (`0BSD`) | The Mac tray starts one receiver thread on the first request. Its current-thread Tokio runtime polls the same `Receiver` across starts, accepts and stops. `MacTray` applies completion events on the GPUI thread. On a Tokio runtime, `start(dir).await` locks the directory, creates or loads the ID and waits for LAN registration. A second start on the same instance returns the active port. The directory lock excludes another process until teardown finishes. |
-| [Tokio 1.54.1](https://docs.rs/tokio/1.54.1/tokio/net/struct.TcpListener.html) (MIT) | `TcpListener::bind` opens the socket in the caller's process. `Receiver::accept` returns the stream and peer address from `TcpListener::accept`. Dropping the listener releases the port. |
-| macOS Bonjour (system daemon 3111.40.45 on the test Mac) | The Rust process calls the system DNS-SD API in `libSystem`. The SDK's `dns_sd.h` (API 2881060004) carries Apple's three-clause BSD notice. `DNSServiceRegister` uses an explicit LAN interface index and the system hostname. `DNSServiceRefSockFD` and `DNSServiceProcessResult` deliver the registration reply. Startup requires success on every selected interface. Dropping each owned reference calls `DNSServiceRefDeallocate` to withdraw it, including during rollback. |
-| [if-addrs 0.15.0](https://docs.rs/if-addrs/0.15.0/if_addrs/fn.get_if_addrs.html) (MIT option of `MIT OR BSD-3-Clause`) | On macOS, `get_if_addrs` supplies the indices of active IPv4 interfaces, excluding loopback and point-to-point links. Startup fails if none qualify. |
-| [mdns-sd 0.22.1](https://docs.rs/mdns-sd/0.22.1/mdns_sd/struct.ServiceDaemon.html) (MIT option of `Apache-2.0 OR MIT`) | On Windows, the publisher disables IPv6 and IPv4 loopback. `ServiceInfo::new` carries the port and TXT. `register` queues publication and `monitor` reports the announcement. `stop` calls `unregister` and waits for its reply. On drop or failed startup, `shutdown` sends goodbyes for registrations still owned by the daemon. |
+1. Place an ordinary text document showing “First desktop” on the sending Mac. Select **Control Center → Screen Mirroring → Crossglide**. Cancel the first authorization prompt and check that the receiver shows no desktop.
+2. Select Crossglide again. When macOS prompts for the password, read the code from the foreground terminal or open the receiving Mac’s Crossglide menu. Enter that code on the sending Mac. UxPlay's `-pw` option requests a new code for each connection. Keep codes, keys and raw protocol output out of logs, screenshots and reports. [UxPlay authorization options](https://github.com/FDH2/UxPlay/blob/v1.73.6/README.md#usage)
+3. Verify that the receiver window shows “First desktop”. Change the text to “Changed desktop” and verify the change on the receiver. Record the negotiated video format, the first and changed images cropped to the document, the sender OS build, receiver OS, UxPlay and GStreamer versions, Crossglide revision and executable paths. A connection or video-pipeline status alone is insufficient evidence of a displayed frame.
+4. Disconnect from Screen Mirroring. Change the document to “Reconnected desktop”, reconnect with the new code, and verify the first visible image in the new session. Repeat after interrupting the sender connection.
+5. Choose **Stop AirPlay receiver** in the Mac menu or press Ctrl+C in the foreground command. Check that the renderer and child exit, the service disappears, and the receiver ports can be reused. Start again and check for one Crossglide entry.
 
-Discovery supplies the address and port at which a sender can open a connection. A future pairing handler must take the accepted stream, handle the system's pairing setup and verification exchanges, persist the pairing keys and authorize the session before delivering media. The device ID is a discovery identifier. The current entry point has no pairing handler, key store or media decoder. It publishes neither pairing flags nor a public key, and registers no audio service. The agent's fingerprint-based UDP discovery is independent of this listener.
+**Native observations for #12 — skipped on Linux.** This runner has no Mac Control Center sender or Windows graphical desktop. Sender cancellation, authorized first frame and format, changed desktop, first frame after reconnect, and the installed Windows GStreamer display remain unobserved.
 
-The screened versions of `cidermill-airplay` (0.2.8), `rairplay` (1.0.0), `rust-airplay` (0.3.2) and `shairplay` (0.13.0) are excluded from the delivery dependencies.
+## Linux verification for personal/v0.1.6
 
-## Tray lifecycle verification on Linux
+On Debian 12 aarch64 (kernel 6.1.0-56-cloud-arm64), the foreground command ran from `target/debug/crossglide-airplay` with upstream UxPlay 1.73.6 built from source, GStreamer 1.22.0 and Avahi 0.8. Debian’s installed UxPlay 1.62 lacks the required per-connection password option. For this run, `CROSSGLIDE_UXPLAY` pointed to the 1.73.6 executable in the test build’s `target/p8/build` directory. A private D-Bus and Avahi instance served the test LAN.
 
-For personal/v0.1.6, the Linux runner exercised the request and completion handlers used by the Mac menu with the in-process receiver and the Linux multicast publisher:
+With these dependencies available, run the check from the checkout.
 
 ```sh
-cargo test --locked -p crossglide-ui tray_receiver_lifecycle -- --ignored
+cargo build --locked -p crossglide-airplay
+python3 scripts/verify_uxplay_linux.py target/debug/crossglide-airplay
 ```
 
-The control started off. An empty `device-id` caused startup to fail, returned the action to **Start AirPlay receiver**, and released the state directory lock. After removing that file, the same control started successfully and reported the address of a loopback TCP client. The headless event queue dispatched a panel input-switch request both after the failure and while the receiver waited for the client. In each case the panel handler delivered the requested target to the test callback. Stop completed with the next accept pending. A new wildcard listener bound the released port. The check also restarted the receiver, requested tray shutdown while listening, and rebound that port.
+The check independently resolved Crossglide on a dynamic port. Two successive RTSP clients received `401 Unauthorized` and closed without supplying credentials. Crossglide reported the challenge and disconnect for each, with no video state or code in redirected output. SIGTERM removed the child and the service, and a wildcard socket rebound the port. A second start repeated the checks with SIGINT. Native rendering observations are listed above.
 
-The native menu click, visible GPUI panel and macOS Bonjour observations for this change were skipped on the Linux runner. The packaged Mac check below covers those observations. Native Screen Mirroring selection belongs to #28, and authorization and video belong to #12.
+## Packaged discovery check on macOS
 
-## Installed app test on the current Mac
+`crossglide airplay discover [state-directory]` runs the earlier in-process Bonjour and TCP diagnostic. It publishes `Crossglide._airplay._tcp.local.` with `features=0x0`, reports accepted peer addresses and closes their streams. Stop it before running the mirroring receiver.
 
-On an Apple silicon Mac with an active IPv4 Wi-Fi or Ethernet connection, run the following command from the checkout with the verified release ZIP. You can pass the path to its extracted `Crossglide.app` in place of the ZIP. Stop any existing Crossglide AirPlay advertisement on the test LAN first.
+On an Apple silicon Mac with an active IPv4 Wi-Fi or Ethernet connection, pass a verified release ZIP or extracted app to the packaged discovery check.
 
 ```sh
-python3 packaging/macos/verify_airplay.py target/package-macos/Crossglide-0.1.0-macos-arm64.zip
+python3 packaging/macos/verify_airplay.py /Applications/Crossglide.app
 ```
 
-The check launches the bundled executable with a temporary home and a system-only PATH. It waits for the ordinary tray to hold its lock and checks for AirPlay state, TCP listeners and Bonjour announcements. It then starts the installed receiver three times using the same state directory. On the first active physical IPv4 interface, it checks the service count, resolves the hostname, port and TXT identity, checks the listening PID and connects to the resolved LAN address. The receiver must report the probe's source address and port.
-
-Each run prints the identity, endpoint, PID, accepted peer and exit status after Bonjour withdrawal and a successful wildcard rebind. The third run closes the stdout reader and makes another connection to trigger the broken-pipe failure. Run this multicast check explicitly on the publishing Mac. Issue #28 covers selection in Control Center.
-
-To include the Mac menu in this check, run it in a graphical session with Accessibility and Automation access for System Events:
+The check uses an isolated home and verifies that the tray starts with the receiver off. It runs `airplay discover` three times, checking stable identity, socket ownership, LAN resolution, acceptance, withdrawal and port reuse. To also exercise the supervised receiver, install UxPlay, give System Events Accessibility and Automation access in the graphical session, and enable the menu check.
 
 ```sh
-python3 packaging/macos/verify_airplay.py --tray-menu target/package-macos/Crossglide-0.1.0-macos-arm64.zip
+CROSSGLIDE_UXPLAY="$(command -v uxplay)" python3 packaging/macos/verify_airplay.py --tray-menu /Applications/Crossglide.app
 ```
 
-The check writes an invalid device ID in the isolated home and clicks **Start AirPlay receiver**. It checks the logged failure and the absence of a listener and announcement, removes the invalid ID, and retries from the same menu. While the tray is waiting to accept, the check opens **Crossglide Connection** and observes its window before making a TCP connection. It matches the listener to the tray PID and the accepted address to the client. After clicking Stop it waits for Bonjour removal and rebinds the port.
+The menu check causes a startup failure, retries, verifies the UxPlay child's Bonjour announcement and listening PID, opens the connection panel, connects and disconnects a TCP probe, then stops the receiver and checks withdrawal and port reuse.
 
 ### Earlier installed app observations
 

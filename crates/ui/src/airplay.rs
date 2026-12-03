@@ -1,6 +1,5 @@
-//! The tray sends requests here. Bonjour futures stay on the receiver thread.
-use crossglide_airplay::Receiver;
-use std::net::SocketAddr;
+//! The tray exchanges requests and session events with its UxPlay worker.
+use crossglide_airplay::{Mirroring, SessionState};
 use std::path::{Path, PathBuf};
 use std::thread;
 use tokio::runtime::Builder;
@@ -8,8 +7,7 @@ use tokio::sync::{mpsc, oneshot};
 
 #[derive(Debug)]
 pub(super) enum Event {
-    Started(u16),
-    Accepted(SocketAddr),
+    Session(SessionState),
     Stopped,
     Failed(String),
 }
@@ -25,7 +23,7 @@ enum Phase {
     #[default]
     Off,
     Starting,
-    Listening,
+    Running(SessionState),
     Stopping,
 }
 
@@ -40,20 +38,34 @@ struct Owner {
 }
 
 impl Control {
-    pub(super) fn menu(&self) -> (&'static str, bool) {
-        match self.phase {
+    pub(super) fn menu(&self) -> (String, bool) {
+        let (label, enabled) = match &self.phase {
             Phase::Off => ("Start AirPlay receiver", true),
-            Phase::Starting => ("Starting AirPlay receiver…", false),
-            Phase::Listening => ("Stop AirPlay receiver", true),
+            Phase::Starting => ("Cancel AirPlay startup", true),
+            Phase::Running(SessionState::Ready | SessionState::Disconnected) => {
+                ("Stop AirPlay receiver", true)
+            }
+            Phase::Running(SessionState::Pairing(code)) => {
+                return (
+                    format!("AirPlay code {} (click to stop)", code.as_str()),
+                    true,
+                );
+            }
+            Phase::Running(SessionState::Connected) => ("Stop AirPlay receiver (connected)", true),
+            Phase::Running(SessionState::Authorized) => {
+                ("Stop AirPlay receiver (authorized)", true)
+            }
+            Phase::Running(SessionState::Video) => ("Stop AirPlay receiver (video)", true),
             Phase::Stopping => ("Stopping AirPlay receiver…", false),
-        }
+        };
+        (label.into(), enabled)
     }
 
     pub(super) fn toggle(&mut self, dir: PathBuf, post: impl Fn(Event) + Send + 'static) {
         let (request, pending) = match self.phase {
             Phase::Off => (Request::Start, Phase::Starting),
-            Phase::Listening => (Request::Stop, Phase::Stopping),
-            Phase::Starting | Phase::Stopping => return,
+            Phase::Starting | Phase::Running(_) => (Request::Stop, Phase::Stopping),
+            Phase::Stopping => return,
         };
         if self
             .owner
@@ -78,11 +90,13 @@ impl Control {
 
     pub(super) fn complete(&mut self, event: Event) {
         match event {
-            Event::Started(port) => {
-                self.phase = Phase::Listening;
-                tracing::info!("AirPlay receiver listening on TCP {port}");
+            Event::Session(state) => {
+                // The worker can queue a session change before it receives Stop.
+                if !matches!(self.phase, Phase::Stopping) {
+                    self.phase = Phase::Running(state);
+                    tracing::info!("AirPlay session: {state:?}");
+                }
             }
-            Event::Accepted(peer) => tracing::info!("AirPlay receiver accepted {peer}"),
             Event::Stopped | Event::Failed(_) => {
                 if let Event::Failed(error) = event {
                     tracing::error!("AirPlay receiver failed: {error}");
@@ -114,14 +128,12 @@ impl Owner {
             .spawn(move || {
                 match Builder::new_current_thread().enable_all().build() {
                     Ok(runtime) => runtime.block_on(async {
-                        let mut receiver = Receiver::default();
                         while let Some(request) = incoming.recv().await {
                             if matches!(request, Request::Stop) {
                                 continue;
                             }
-                            let result = run(&mut receiver, &dir, &mut incoming, &post).await;
-                            let cleanup = receiver.stop();
-                            post(match result.and(cleanup) {
+                            let result = run(&dir, &mut incoming, &post).await;
+                            post(match result {
                                 Ok(()) => Event::Stopped,
                                 Err(error) => Event::Failed(format!("{error:#}")),
                             });
@@ -141,27 +153,22 @@ impl Owner {
 }
 
 async fn run(
-    receiver: &mut Receiver,
     dir: &Path,
     incoming: &mut mpsc::UnboundedReceiver<Request>,
     post: &impl Fn(Event),
 ) -> anyhow::Result<()> {
-    let port = tokio::select! {
-        biased;
-        _ = incoming.recv() => return Ok(()),
-        result = receiver.start(dir) => result?,
-    };
-    post(Event::Started(port));
-    loop {
+    let mut receiver = Mirroring::start(dir)?;
+    let result = loop {
         tokio::select! {
             biased;
-            _ = incoming.recv() => return Ok(()),
-            connection = receiver.accept() => {
-                let (_stream, peer) = connection?;
-                post(Event::Accepted(peer));
+            _ = incoming.recv() => break Ok(()),
+            state = receiver.next_state() => match state {
+                Ok(state) => post(Event::Session(state)),
+                Err(error) => break Err(error),
             }
         }
-    }
+    };
+    result.and(receiver.stop().await)
 }
 
 #[cfg(test)]
@@ -170,7 +177,6 @@ mod tests {
     use crate::panel::{InputState, PanelStatus};
     use crossglide_agent::touch::OwnerTarget;
     use std::fs;
-    use std::net::{Ipv4Addr, TcpStream};
     use std::sync::mpsc;
     use std::time::Duration;
     use tempfile::tempdir;
@@ -236,80 +242,71 @@ mod tests {
             panel.request(target, |target| requested = Some(target));
             assert_eq!(requested, Some(OwnerTarget::Windows));
         }
-
-        fn fail_start(&mut self, dir: &Path) -> anyhow::Result<()> {
-            fs::write(dir.join("device-id"), [])?;
-            self.click(dir);
-            assert_eq!(self.control.menu(), ("Starting AirPlay receiver…", false));
-            let event = self.next();
-            assert!(
-                matches!(&event, Event::Failed(error) if error.contains("invalid device ID length"))
-            );
-            self.control.complete(event);
-            assert_eq!(self.control.menu(), ("Start AirPlay receiver", true));
-            fs::File::open(dir.join("receiver.lock"))?.try_lock()?;
-            fs::remove_file(dir.join("device-id"))?;
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn failed_start_restores_menu_and_releases_lock() -> anyhow::Result<()> {
-        let dir = tempdir()?;
-        let mut tray = Tray::new();
-        tray.fail_start(dir.path())?;
-        tray.fail_start(dir.path())
-    }
-
-    fn rebind(port: u16) -> std::io::Result<()> {
-        let socket = tokio::net::TcpSocket::new_v4()?;
-        socket.set_reuseaddr(true)?;
-        socket.bind((Ipv4Addr::UNSPECIFIED, port).into())?;
-        socket.listen(1)?;
-        Ok(())
     }
 
     #[tokio::test]
-    #[ignore = "requires local multicast"]
-    async fn tray_receiver_lifecycle() -> anyhow::Result<()> {
+    async fn failed_start_restores_menu_for_retry() -> anyhow::Result<()> {
         let dir = tempdir()?;
         let state = dir.path().join("airplay");
+        fs::write(&state, [])?;
         let mut tray = Tray::new();
-        assert_eq!(tray.control.menu(), ("Start AirPlay receiver", true));
-        assert!(!state.exists());
-        fs::create_dir(&state)?;
-        tray.fail_start(&state)?;
-        tray.switch_input();
-        tray.click(&state);
-        let event = tray.next();
-        let Event::Started(port) = event else {
-            panic!("{event:?}")
+        for _ in 0..2 {
+            tray.click(&state);
+            let event = tray.next();
+            assert!(matches!(event, Event::Failed(_)));
+            tray.control.complete(event);
+            assert_eq!(tray.control.menu(), ("Start AirPlay receiver".into(), true));
+            tray.switch_input();
+        }
+        tray.control.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn menu_tracks_backend_session_and_pending_stop() {
+        let mut control = Control {
+            phase: Phase::Starting,
+            ..Control::default()
         };
-        tray.control.complete(event);
-        assert_eq!(tray.control.menu(), ("Stop AirPlay receiver", true));
-        tray.switch_input();
-        let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
-        let peer = client.local_addr()?;
-        drop(client);
-        let event = tray.next();
-        assert!(matches!(event, Event::Accepted(address) if address == peer));
-        tray.control.complete(event);
-        tray.click(&state);
-        assert_eq!(tray.control.menu(), ("Stopping AirPlay receiver…", false));
-        let event = tray.next();
-        assert!(matches!(event, Event::Stopped));
-        tray.control.complete(event);
-        assert_eq!(tray.control.menu(), ("Start AirPlay receiver", true));
-        rebind(port)?;
-        // Quit with another accept outstanding.
-        tray.click(&state);
-        let event = tray.next();
-        let Event::Started(port) = event else {
-            panic!("{event:?}")
-        };
-        tray.control.complete(event);
+        for (state, label) in [
+            (SessionState::Ready, "Stop AirPlay receiver"),
+            (SessionState::Connected, "Stop AirPlay receiver (connected)"),
+            (SessionState::Disconnected, "Stop AirPlay receiver"),
+            (SessionState::Connected, "Stop AirPlay receiver (connected)"),
+            (SessionState::Video, "Stop AirPlay receiver (video)"),
+        ] {
+            control.complete(Event::Session(state));
+            assert_eq!(control.menu(), (label.into(), true));
+        }
+        control.phase = Phase::Stopping;
+        control.complete(Event::Session(SessionState::Disconnected));
+        assert_eq!(control.menu(), ("Stopping AirPlay receiver…".into(), false));
+        control.complete(Event::Stopped);
+        assert_eq!(control.menu(), ("Start AirPlay receiver".into(), true));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an installed UxPlay, working GStreamer sinks and local multicast"]
+    async fn tray_receiver_lifecycle() -> anyhow::Result<()> {
+        let dir = tempdir()?;
+        let mut tray = Tray::new();
+        for stop_from_menu in [true, false] {
+            tray.click(dir.path());
+            let event = tray.next();
+            assert!(
+                matches!(event, Event::Session(SessionState::Ready)),
+                "{event:?}"
+            );
+            tray.control.complete(event);
+            tray.switch_input();
+            if stop_from_menu {
+                tray.click(dir.path());
+                let event = tray.next();
+                assert!(matches!(event, Event::Stopped), "{event:?}");
+                tray.control.complete(event);
+            }
+        }
         tokio::time::timeout(Duration::from_secs(20), tray.control.shutdown()).await?;
-        rebind(port)?;
         Ok(())
     }
 }
