@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -45,6 +46,36 @@ def cargo_metadata():
     return version, Path(metadata["target_directory"])
 
 
+def write_notices(stage):
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", TARGET]))
+    # The Mac packager's notice collector accepts an explicit Cargo target and
+    # includes reviewed supplements for crates that omit their upstream texts.
+    collector = runpy.run_path(str(ROOT / "packaging/macos/package.py"))["notices"]
+    collector(stage, metadata["packages"], TARGET)
+    tree = subprocess.check_output(
+        ["cargo", "tree", "--locked", "--target", TARGET, "-p", "crossglide-ui",
+         "-e", "normal", "--prefix", "none", "--format", "{p}"], encoding="utf-8")
+    selected = {line.split(" (")[0] for line in tree.splitlines()}
+    packages = {key: p for p in metadata["packages"]
+                if (key := f"{p['name']} v{p['version']}") in selected}
+    licenses = {key: p["license"] or p["license_file"] for key, p in packages.items()}
+    if set(packages) != selected or not all(licenses.values()):
+        raise ValueError("Incomplete locked Windows dependency license inventory")
+    with (stage / "THIRD-PARTY.txt").open("a", encoding="utf-8") as report:
+        for key, pkg in packages.items():
+            if "MPL-2.0" in licenses[key]:
+                name, version = pkg["name"], pkg["version"]
+                print(f"Corresponding source for {key}: "
+                      f"https://static.crates.io/crates/{name}/{name}-{version}.crate", file=report)
+        print("\nThe tray embeds the Crossglide touchpad DLL, INF, catalog and public test "
+              "certificate. The driver links the Microsoft WDK UMDF stub and MSVC runtime "
+              "and includes the Windows precision touchpad sample certification-status blob. "
+              "The driver installer requests permission to trust the test certificate locally.",
+              file=report)
+    return licenses
+
+
 def package():
     os.chdir(ROOT)
     thumbprint = os.environ["CROSSGLIDE_SIGN_THUMBPRINT"]
@@ -57,6 +88,7 @@ def package():
     OUTPUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUTPUT) as directory:
         stage = Path(directory)
+        write_notices(stage)
         exe = stage / "crossglide.exe"
         shutil.copy2(target_directory / TARGET / "release" / exe.name, exe)
         sign(exe, thumbprint, timestamp)

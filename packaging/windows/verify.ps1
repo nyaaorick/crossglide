@@ -156,12 +156,41 @@ try {
     $driverDir = "$env:ProgramFiles\Crossglide\driver"
     signtool verify /pa /c "$driverDir\crossglide-touchpad.cat" "$driverDir\crossglide-touchpad.inf"
     if ($LASTEXITCODE) { throw '解包的 INF 与已签名的驱动编录不匹配' }
-    foreach ($source in Get-ChildItem drivers/touchpad/package) {
-        $installed = Join-Path $driverDir $source.Name
-        if ((Get-FileHash $installed).Hash -ne (Get-FileHash $source.FullName).Hash) {
-            throw "内嵌驱动文件不符：$installed"
+    $driverDll = Join-Path $driverDir 'crossglide-touchpad.dll'
+    signtool verify /pa /c "$driverDir\crossglide-touchpad.cat" $driverDll
+    if ($LASTEXITCODE) { throw 'Installed DLL does not match the signed driver catalog' }
+    $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new("$driverDir\crossglide-touchpad.cer")
+    foreach ($signed in $driverDll, "$driverDir\crossglide-touchpad.cat") {
+        $signer = Get-AuthenticodeSignature -LiteralPath $signed
+        if ($signer.Status -ne 'Valid' -or $signer.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) {
+            throw "Embedded signing certificate does not match $signed"
         }
     }
+    $db = $installer.OpenDatabase($msi, 0)
+    $view = $db.OpenView('SELECT `FileName` FROM `File`')
+    try {
+        $view.Execute()
+        $msiFiles = @(while ($record = $view.Fetch()) {
+            # The long filename follows the optional DOS name in the File table.
+            ($record.StringData(1) -split '\|')[-1]
+        })
+    } finally {
+        $view.Close()
+    }
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $dumpbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+    if (!$dumpbin) { throw 'MSVC dumpbin is required to audit installed PE imports' }
+    $imports = @{}
+    foreach ($image in $exe, $driverDll) {
+        $output = & $dumpbin /nologo /dependents $image
+        if ($LASTEXITCODE) { throw "Cannot read PE imports from $image" }
+        $imports[(Split-Path -Leaf $image)] = @($output | ForEach-Object {
+            if ($_ -match '^\s+([\w.-]+\.dll)\s*$') { $Matches[1].ToLowerInvariant() }
+        } | Sort-Object -Unique)
+    }
+    @{msi_files = $msiFiles; pe_imports = $imports} | ConvertTo-Json -Depth 4 |
+        python -B packaging/windows/verify_distribution.py ($manifestFiles[0].FullName) (Split-Path $exe) $driverDir
+    if ($LASTEXITCODE) { throw 'Installed Windows payload audit failed' }
 } finally {
     if (!$peer.HasExited) {
         $peer.Kill()
@@ -172,11 +201,14 @@ try {
         $tray.WaitForExit()
     }
 }
+$fixture = Join-Path $env:TEMP 'crossglide-upgrade'
+New-Item $fixture -ItemType Directory | Out-Null
+foreach ($notice in 'THIRD-PARTY.txt', 'COPYRIGHT-library.html') {
+    Copy-Item -LiteralPath (Join-Path (Split-Path $exe) $notice) -Destination $fixture
+}
 Invoke-Msi /x $msi
 
 # 用相同组件和 UpgradeCode 创建较低版本的夹具，再通过实际产物升级。
-$fixture = Join-Path $env:TEMP 'crossglide-upgrade'
-New-Item $fixture -ItemType Directory | Out-Null
 Copy-Item target/x86_64-pc-windows-msvc/release/crossglide.exe $fixture
 $previous = Join-Path $fixture 'previous.msi'
 wix build -arch x64 -d Version=0.0.0 -d "Stage=$fixture" -intermediateFolder "$fixture\obj" -o $previous packaging/windows/Crossglide.wxs

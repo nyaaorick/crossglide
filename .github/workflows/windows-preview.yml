@@ -1,0 +1,98 @@
+name: Verify a Windows preview handoff
+on:
+  workflow_dispatch:
+    inputs:
+      distribution:
+        description: Files to hand off after installed verification
+        type: choice
+        options:
+          - metadata
+          - fixture
+          - candidate
+        default: metadata
+      publish:
+        description: Publish the approved candidate on the selected windows-preview-vVERSION tag
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      distribution:
+        description: Select metadata, fixture or candidate handoff
+        type: string
+        default: metadata
+    outputs:
+      artifact_id:
+        description: Windows artifact ID verified in a separate job
+        value: ${{ jobs.handoff.outputs.artifact_id }}
+      sha256:
+        description: Verified Windows MSI digest
+        value: ${{ jobs.handoff.outputs.sha256 }}
+      manifest_sha256:
+        description: Verified Windows manifest digest
+        value: ${{ jobs.handoff.outputs.manifest_sha256 }}
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    uses: ./.github/workflows/package-windows.yml
+    with:
+      distribution: ${{ inputs.distribution }}
+  handoff:
+    needs: package
+    if: inputs.distribution == 'fixture' || inputs.distribution == 'candidate'
+    runs-on: ubuntu-latest
+    outputs:
+      artifact_id: ${{ needs.package.outputs.artifact_id }}
+      sha256: ${{ needs.package.outputs.sha256 }}
+      manifest_sha256: ${{ needs.package.outputs.manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+      - uses: ./.github/actions/verify-windows-handoff
+        with:
+          mode: ${{ inputs.distribution }}
+          artifact_id: ${{ needs.package.outputs.artifact_id }}
+          sha256: ${{ needs.package.outputs.sha256 }}
+          manifest_sha256: ${{ needs.package.outputs.manifest_sha256 }}
+  prerelease:
+    needs: handoff
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.distribution == 'candidate' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+      - uses: ./.github/actions/verify-windows-handoff
+        id: verify
+        with:
+          mode: candidate
+          artifact_id: ${{ needs.handoff.outputs.artifact_id }}
+          sha256: ${{ needs.handoff.outputs.sha256 }}
+          manifest_sha256: ${{ needs.handoff.outputs.manifest_sha256 }}
+      - name: Create the Windows prerelease from the verified files
+        env:
+          FILE: ${{ steps.verify.outputs.file }}
+          VERSION: ${{ steps.verify.outputs.version }}
+          SHA256: ${{ needs.handoff.outputs.sha256 }}
+          ARTIFACT_ID: ${{ needs.handoff.outputs.artifact_id }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" == "windows-preview-v$VERSION" ]]
+          git fetch --no-tags origin "$GITHUB_REF"
+          [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$GITHUB_SHA" ]]
+          cd target/download-windows
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
+            --title "Crossglide $VERSION Windows preview" \
+            --notes "Preview signed with the build runner's test certificate. [Code signing policy](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/code-signing.md)." \
+            "$FILE" "$FILE.sha256" "${FILE%.msi}.json"
+          gh release download "$GITHUB_REF_NAME" --pattern "$FILE" --dir public-download
+          cd public-download
+          printf '%s  %s\n' "$SHA256" "$FILE" | sha256sum --check
+          url=$(gh release view "$GITHUB_REF_NAME" --json url --jq .url)
+          echo "Verified $url from artifact $ARTIFACT_ID on $GITHUB_SHA. Downloaded $FILE SHA-256: $SHA256." >> "$GITHUB_STEP_SUMMARY"

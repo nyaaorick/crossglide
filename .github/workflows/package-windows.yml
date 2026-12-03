@@ -1,4 +1,4 @@
-name: 构建并验证 Windows 安装包
+name: Build and verify the Windows MSI
 on:
   workflow_dispatch:
     inputs:
@@ -7,19 +7,49 @@ on:
         type: boolean
         default: true
   workflow_call:
+    inputs:
+      distribution:
+        description: Select metadata, fixture or candidate handoff
+        type: string
+        default: metadata
+    outputs:
+      artifact_id:
+        description: Immutable upload ID
+        value: ${{ jobs.package.outputs.artifact_id }}
+      sha256:
+        description: SHA-256 of the staged MSI
+        value: ${{ jobs.package.outputs.sha256 }}
+      manifest_sha256:
+        description: SHA-256 of the distribution manifest
+        value: ${{ jobs.package.outputs.manifest_sha256 }}
 
 permissions:
   contents: read
 
 jobs:
   package:
-    name: 测试签名、安装和卸载（x86_64）
+    name: Verify the installed x86_64 MSI
+    if: ${{ !startsWith(github.event_name, 'pull_request') && github.event_name != 'merge_group' }}
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.select.outputs.sha256 }}
+      manifest_sha256: ${{ steps.select.outputs.manifest_sha256 }}
     runs-on: windows-2022
     env:
       DOTNET_ROLL_FORWARD: Major
+      MODE: ${{ inputs.distribution || 'metadata' }}
+      STAGE: ${{ inputs.distribution == 'fixture' && 'target/distribution-fixture' || 'target/package-windows' }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+      - run: ruby packaging/release/windows/check-upload.rb
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-docs
       - name: 配置 WiX 和 Windows SDK
         shell: pwsh
         run: |
@@ -52,11 +82,6 @@ jobs:
         timeout-minutes: 10
         shell: pwsh
         run: ./packaging/windows/verify.ps1
-      - name: Select Python for the personal preview verifier
-        if: github.event_name == 'workflow_dispatch' && inputs.verify_personal_preview
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
       - name: Build and recover two personal preview versions
         if: github.event_name == 'workflow_dispatch' && inputs.verify_personal_preview
         timeout-minutes: 35
@@ -71,30 +96,39 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:CROSSGLIDE_PREVIEW_SIGN_THUMBPRINT = $cert.Thumbprint
           python -I packaging/preview/windows/verify_ci.py
-      - name: Preserve the installed agent log on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Crossglide-windows-${{ runner.arch }}-agent-log
-          path: ~/AppData/Roaming/crossglide/agent.log
-          if-no-files-found: ignore
-      - name: 上传版本清单与 SHA-256 校验文件
-        uses: actions/upload-artifact@v4
-        with:
-          name: Crossglide-windows-${{ runner.arch }}-checksums
-          path: |
-            target/package-windows/*.json
-            target/package-windows/*.msi.sha256
-          if-no-files-found: error
-      - name: 记录安装验证结果
-        shell: pwsh
-        env:
-          HEAD_SHA: ${{ github.sha }}
+      - name: Stage the redistributable fixture
+        if: env.MODE == 'fixture'
+        shell: bash
+        run: python packaging/release/windows/gate.py fixture --mode fixture --stage "$STAGE"
+      - name: Report the installed candidate for distribution review
+        if: env.MODE == 'candidate'
+        shell: bash
         run: |
-          $run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
-          "Verified commit $env:HEAD_SHA in [installer run $env:GITHUB_RUN_ID]($run)." >> $env:GITHUB_STEP_SUMMARY
-          $manifest = Get-Content (Get-ChildItem target/package-windows/*.json).FullName -Raw | ConvertFrom-Json
-          "The MSI and installed tray both report Crossglide $($manifest.version) for $($manifest.target)." >> $env:GITHUB_STEP_SUMMARY
-          "MSI SHA-256: $($manifest.sha256). Signed tray SHA-256: $($manifest.exe_sha256)." >> $env:GITHUB_STEP_SUMMARY
-          "Start at login enabled with Run value '`"$env:LOCALAPPDATA\Crossglide\crossglide.exe`"', then disabled with the value absent." >> $env:GITHUB_STEP_SUMMARY
-          "Signing, Start menu launch, pairing, driver verification, upgrade, uninstall and checksum metadata upload passed." >> $env:GITHUB_STEP_SUMMARY
+          cat "$STAGE"/*.json
+          python packaging/release/windows/gate.py inspect --mode candidate --stage "$STAGE"
+      - name: Check the upload paths and distribution decision
+        id: select
+        env:
+          UPLOAD_PATTERNS: |-
+            *.json
+            *.msi.sha256
+        shell: bash
+        run: |
+          if [[ "$MODE" == candidate ]]; then
+            DISTRIBUTION_APPROVAL=$(bash packaging/release/windows/approval.sh 1800)
+            export DISTRIBUTION_APPROVAL
+          fi
+          if [[ "$MODE" == candidate || "$MODE" == fixture ]]; then
+            export UPLOAD_PATTERNS="$UPLOAD_PATTERNS"$'\n''*.msi'
+          fi
+          python packaging/release/windows/gate.py select --stage "$STAGE" --mode "$MODE"
+      - name: Upload the checked paths
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: Crossglide-windows-x86_64-${{ env.MODE }}-${{ github.run_attempt }}
+          path: ${{ steps.select.outputs.paths }}
+          if-no-files-found: error
+      - name: Record the producing artifact ID
+        shell: bash
+        run: echo "Windows $MODE handoff from $GITHUB_SHA in run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT, artifact ${{ steps.upload.outputs.artifact-id }}." >> "$GITHUB_STEP_SUMMARY"
