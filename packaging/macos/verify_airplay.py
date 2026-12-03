@@ -128,7 +128,7 @@ def check_rebind(port):
         probe.listen()
 
 
-def check_tray(exe, env, config, state, browse, index, dns, tray_menu):
+def check_tray(exe, env, config, state, browse, index, dns, address, tray_menu):
     with running([exe], env) as (tray, tray_output, _):
         def holds_lock():
             tray_output()
@@ -179,6 +179,10 @@ def check_tray(exe, env, config, state, browse, index, dns, tray_menu):
         wait_for("connection panel while UxPlay is listening", lambda:
                  output("/usr/bin/osascript", "-e", panel_query) == "true")
 
+        connect(address, port)
+        wait_for("UxPlay connection and disconnect events", lambda:
+                 "AirPlay session: Connected" in log() and
+                 "AirPlay session: Disconnected" in log())
         click_menu(tray.pid, "Stop AirPlay receiver")
         wait_for("the tray to report stop completion", lambda: "AirPlay receiver stopped" in log())
         expected.append(("Rmv", "Crossglide"))
@@ -235,7 +239,7 @@ def verify(app, home, tray_menu):
     print(f"Checking {exe} on {device} (interface {index}, {address})", flush=True)
     with running([*dns, "-B", SERVICE, "local."], env) as (_, browse, _):
         wait_for("Bonjour browser startup", lambda: "...STARTING..." in browse())
-        expected = check_tray(exe, env, config, state, browse, index, dns, tray_menu)
+        expected = check_tray(exe, env, config, state, browse, index, dns, address, tray_menu)
         previous_id = None
         for stop in ("SIGINT", "SIGTERM", "broken pipe"):
             with running([exe, "airplay", "discover", state], env) as (receiver, log, errors):

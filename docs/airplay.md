@@ -42,6 +42,19 @@ The ready status means UxPlay has opened its listening sockets. Confirm LAN visi
 
 **Native observations for #12 — skipped on Linux.** This runner has no Mac Control Center sender or Windows graphical desktop. Sender cancellation, authorized first frame and format, changed desktop, first frame after reconnect, and the installed Windows GStreamer display remain unobserved.
 
+## Linux verification for personal/v0.1.6
+
+On Debian 12 aarch64 (kernel 6.1.0-56-cloud-arm64), the foreground command ran from `target/debug/crossglide-airplay` with upstream UxPlay 1.73.6 built from source, GStreamer 1.22.0 and Avahi 0.8. Debian’s installed UxPlay 1.62 lacks the required per-connection password option. For this run, `CROSSGLIDE_UXPLAY` pointed to the 1.73.6 executable in the test build’s `target/p8/build` directory. A private D-Bus and Avahi instance served the test LAN.
+
+With these dependencies available, run the check from the checkout.
+
+```sh
+cargo build --locked -p crossglide-airplay
+python3 scripts/verify_uxplay_linux.py target/debug/crossglide-airplay
+```
+
+The check independently resolved Crossglide on a dynamic port. Two successive RTSP clients received `401 Unauthorized` and closed without supplying credentials. Crossglide reported the challenge and disconnect for each, with no video state or code in redirected output. SIGTERM removed the child and the service, and a wildcard socket rebound the port. A second start repeated the checks with SIGINT. Native rendering observations are listed above.
+
 ## Packaged discovery check on macOS
 
 `crossglide airplay discover [state-directory]` runs the earlier in-process Bonjour and TCP diagnostic. It publishes `Crossglide._airplay._tcp.local.` with `features=0x0`, reports accepted peer addresses and closes their streams. Stop it before running the mirroring receiver.
@@ -58,7 +71,7 @@ The check uses an isolated home and verifies that the tray starts with the recei
 CROSSGLIDE_UXPLAY="$(command -v uxplay)" python3 packaging/macos/verify_airplay.py --tray-menu /Applications/Crossglide.app
 ```
 
-The menu check causes a startup failure, retries, verifies the UxPlay child's Bonjour announcement and listening PID, opens the connection panel, then stops the receiver and checks withdrawal and port reuse.
+The menu check causes a startup failure, retries, verifies the UxPlay child's Bonjour announcement and listening PID, opens the connection panel, connects and disconnects a TCP probe, then stops the receiver and checks withdrawal and port reuse.
 
 ### Earlier installed app observations
 
