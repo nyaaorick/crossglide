@@ -1,0 +1,60 @@
+name: Build Windows hardware test tools
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing hardware preview tag
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  tools:
+    if: startsWith(inputs.tag, 'hardware/v')
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-docs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build and exercise the driver-free tools
+        shell: bash
+        run: |
+          set -eu
+          target=x86_64-pc-windows-msvc
+          cargo build --locked --release --target "$target" -p crossglide-agent -p crossglide-airplay
+          mkdir -p target/hardware-tools
+          cp target/"$target"/release/{crossglide-agent,crossglide-airplay}.exe target/hardware-tools/
+          target/hardware-tools/crossglide-agent.exe --config-dir "$RUNNER_TEMP/pair" fingerprint
+          if target/hardware-tools/crossglide-airplay.exe >target/usage.txt 2>&1; then exit 1; fi
+          grep -F 'start|discover' target/usage.txt
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, runpy, zipfile, tomllib
+          stage = Path('target/hardware-tools')
+          runpy.run_path('packaging/windows/package.py')['write_notices'](stage)
+          notice = stage / 'THIRD-PARTY.txt'
+          content = notice.read_text(encoding='utf-8')
+          notice.write_text(content.split('\nThe tray embeds the Crossglide touchpad DLL,')[0], encoding='utf-8')
+          driver = Path('drivers/touchpad/package/crossglide-touchpad.dll').read_bytes()
+          for exe in stage.glob('*.exe'):
+              data = exe.read_bytes()
+              pos = int.from_bytes(data[60:64], 'little')
+              assert data[pos:pos+6] == b'PE\0\0\x64\x86' and driver not in data
+          version = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version']
+          output = Path('target') / f'Crossglide-{version}-windows-x86_64-tools.zip'
+          with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as bundle:
+              for path in sorted(stage.iterdir()):
+                  bundle.write(path, path.name)
+          output.with_suffix('.zip.sha256').write_bytes(f'{hashlib.sha256(output.read_bytes()).hexdigest()}  {output.name}\n'.encode())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-hardware-tools
+          path: target/Crossglide-*-windows-x86_64-tools.zip*
+          if-no-files-found: error
