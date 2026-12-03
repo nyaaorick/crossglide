@@ -10,6 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
+use socket_pktinfo::PktInfoUdpSocket;
+use socket2::{Domain, SockRef};
+use tokio::io::Interest;
 use tokio::net::UdpSocket;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout_at};
@@ -19,7 +22,7 @@ use tracing::{debug, warn};
 use crate::config::Role;
 use crate::identity::Fingerprint;
 pub use route::Route;
-use route::{Network, networks};
+use route::{Network, networks, select_interface};
 use wire::{MAX_PACKET, Message};
 
 const RESEND: Duration = Duration::from_millis(250);
@@ -178,8 +181,16 @@ pub async fn answer(
     role: Role,
     stop: CancellationToken,
 ) {
-    let socket = match UdpSocket::bind(addr).await {
-        Ok(socket) => socket,
+    // Read the ingress interface along with the datagram. Two adapters can share a subnet.
+    let bind = || -> std::io::Result<_> {
+        let packets = PktInfoUdpSocket::new(Domain::IPV4)?;
+        packets.set_nonblocking(true)?;
+        packets.bind(&addr.into())?;
+        let socket = UdpSocket::from_std(packets.try_clone_std()?)?;
+        Ok((packets, socket))
+    };
+    let (packets, socket) = match bind() {
+        Ok(bound) => bound,
         Err(e) => {
             warn!("can't answer discovery probes on UDP {addr}: {e}");
             return;
@@ -200,9 +211,9 @@ pub async fn answer(
     loop {
         let received = tokio::select! {
             () = stop.cancelled() => return,
-            result = socket.recv_from(&mut buf) => result,
+            result = socket.async_io(Interest::READABLE, || packets.recv(&mut buf)) => result,
         };
-        let (n, from) = match received {
+        let (n, info) = match received {
             Ok(packet) => packet,
             Err(e) => {
                 debug!("discovery receive: {e}");
@@ -215,34 +226,35 @@ pub async fn answer(
             Some(Message::Probe(id)) if id == ours && role == Role::Listen => &paired,
             _ => continue,
         };
-        // A wildcard listener receives broadcasts across adapters. Reply on the LAN that
-        // contains the sender, even when a VPN has installed a preferred default route.
-        let outbound;
-        let sender = if addr.ip().is_unspecified() {
+        let from = info.addr_src;
+        if addr.ip().is_unspecified() {
             if Instant::now() >= refresh_at {
                 interfaces = networks(addr.port()).unwrap_or_default();
                 refresh_at = Instant::now() + Duration::from_secs(2);
             }
             let Some(network) = interfaces
                 .iter()
-                .filter(|n| n.contains(from.ip()))
-                .max_by_key(|n| n.mask)
+                .find(|n| u64::from(n.route.index) == info.if_index && n.contains(from.ip()))
             else {
                 continue;
             };
-            match network.route.open_socket().and_then(UdpSocket::from_std) {
-                Ok(socket) => outbound = socket,
-                Err(e) => {
-                    debug!("can't open a discovery reply socket: {e}");
-                    continue;
-                }
+            if let Err(e) = select_interface(SockRef::from(&socket), network.route.index) {
+                debug!(
+                    "can't select {} for discovery reply: {e}",
+                    network.route.interface
+                );
+                continue;
             }
-            &outbound
-        } else {
-            &socket
-        };
-        if let Err(e) = sender.send_to(reply, from).await {
+        }
+        // Reply from the discovery port so a peer's firewall can match the response.
+        if let Err(e) = socket.send_to(reply, from).await {
             debug!("can't answer discovery probe from {from}: {e}");
+        }
+        if addr.ip().is_unspecified()
+            && let Err(e) = select_interface(SockRef::from(&socket), 0)
+        {
+            warn!("can't resume discovery across interfaces: {e}");
+            return;
         }
     }
 }

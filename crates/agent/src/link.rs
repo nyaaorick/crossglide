@@ -994,10 +994,20 @@ mod tests {
     async fn the_pc_reconnects_to_the_configured_server_when_the_mac_restarts() {
         let [mac, pc] = identities();
         let port = free_port();
-        let m = Agent::start(listen(port), &mac, &pc);
-        let mut p = Agent::start(connect(port), &pc, &mac);
-        p.wait_for("the first connection", |s| s.peer.is_some())
-            .await;
+        let m = Agent::with_hello(listen(port), &mac, Some(pc.fingerprint), || Hello {
+            features: vec![touch::FEATURE.into()],
+            ..Hello::ours()
+        });
+        let mut p = Agent::with_hello(connect(port), &pc, Some(mac.fingerprint), Hello::ours);
+        let first = p
+            .wait_for("the first connection", |s| s.peer.is_some())
+            .await
+            .peer
+            .unwrap();
+        assert_eq!(
+            Hello::ours().shared_features(&first.hello),
+            [touch::FEATURE]
+        );
 
         m.stop().await;
         p.wait_for("the PC to see the Mac leave", |s| s.peer.is_none())
