@@ -24,6 +24,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = list(map(str, (HERE, HERE.parent / "release", HERE.parent / "preview/macos",
                               HERE.parent / "preview/trust")))
+import package
 import preview
 import sparkle
 import sparkle_update
@@ -150,8 +151,7 @@ def exercise(root, native=None):
     key = root / "test-key.pem"
     run("openssl", "genpkey", "-algorithm", "ed25519", "-out", key)
     public = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])
-    trust = dict(SUFeedURL=feed.as_uri(), SUPublicEDKey=base64.b64encode(public[-32:]).decode(),
-                 CrossglideUpdateChannel="test")
+    trust = package.update_metadata(base64.b64encode(public[-32:]).decode(), feed)
     old, baseline = build_test_zip(root, "1.0.0", trust, native[0] if native else None)
     new, replacement = build_test_zip(root, "1.1.0", trust, native[1] if native else None)
     assert tuple(map(int, old.split("."))) < tuple(map(int, new.split(".")))
@@ -191,7 +191,24 @@ def exercise(root, native=None):
         def transaction():
             return sparkle_update.Update(app, state, fixture=True)
 
+        # The real updater exits after activation. This long-lived test parent
+        # keeps ownership of the detached trays so it can wait for every child.
+        children = []
+
+        class TrackedProcess(subprocess.Popen):
+            def __init__(self, args, **kwargs):
+                super().__init__(args, **kwargs)
+                if kwargs.get("start_new_session") and args[0] == exe:
+                    children.append(self)
+
+        stack.enter_context(patch.object(subprocess, "Popen", TrackedProcess))
+
         def stop():
+            for child in children:
+                if child.poll() is None:
+                    child.terminate()
+                child.wait(timeout=10)
+            children.clear()
             for pid in preview.holders(preview.tray_lock()):
                 os.kill(pid, signal.SIGTERM)
             wait(lambda: not preview.holders(preview.tray_lock()))
@@ -309,7 +326,9 @@ def exercise(root, native=None):
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux process and directory-exchange fixture")
 class InstalledFeedTest(unittest.TestCase):
     def test_signed_upgrade_and_rollback(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        cpu = platform.machine()
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(platform, "machine", return_value="arm64" if cpu == "aarch64" else cpu)):
             exercise(Path(tmp).resolve())
 
 
