@@ -63,7 +63,7 @@ impl Activity {
         Ok(false)
     }
 
-    fn observe(&self, state: SessionState) -> bool {
+    pub(super) fn observe(&self, state: SessionState) -> bool {
         self.set_busy(!matches!(
             state,
             SessionState::Ready | SessionState::Disconnected

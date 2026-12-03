@@ -312,13 +312,9 @@ fn run_worker(
     controls: Arc<Mutex<Controls>>,
     wake: Receiver<()>,
     exit: mpsc::Sender<()>,
+    first_check: Duration,
 ) {
-    let delay = if std::env::var_os(BACKGROUND_RESTART).is_some() {
-        CHECK_INTERVAL
-    } else {
-        Duration::from_secs(30)
-    };
-    let mut next = Instant::now() + delay;
+    let mut next = Instant::now() + first_check;
     let mut staged = None;
     loop {
         let remaining = next.saturating_duration_since(Instant::now());
@@ -408,9 +404,14 @@ pub(super) fn start(receiver: Activity, config_dir: &Path) -> Coordinator {
     let wake = channel.and_then(|channel| {
         let (notify, wake) = mpsc::sync_channel(1);
         let controls = Arc::clone(&controls);
+        let first_check = if std::env::var_os(BACKGROUND_RESTART).is_some() {
+            CHECK_INTERVAL
+        } else {
+            Duration::from_secs(30)
+        };
         match thread::Builder::new()
             .name("installed-update".into())
-            .spawn(move || run_worker(channel, receiver, controls, wake, exit))
+            .spawn(move || run_worker(channel, receiver, controls, wake, exit, first_check))
         {
             Ok(_) => Some(notify),
             Err(e) => {
@@ -430,6 +431,104 @@ pub(super) fn start(receiver: Activity, config_dir: &Path) -> Coordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn automatic_worker_rechecks_receiver_before_exit() {
+        use crossglide_airplay::SessionState;
+        use std::os::unix::fs::PermissionsExt;
+
+        // Committing excludes new input handoffs until the process exits.
+        // Exercise this shutdown in a child, just like an installed tray.
+        const CHILD: &str = "CROSSGLIDE_TEST_UPDATE_WORKER_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            assert!(
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "update::tests::automatic_worker_rechecks_receiver_before_exit"
+                    ])
+                    .env(CHILD, "1")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("fixture");
+        fs::write(
+            &helper,
+            r#"#!/bin/sh
+set -eu
+for last; do :; done
+if [ "$last" = check ]; then echo checked >> checks; exit 10; fi
+if [ ! -e preflight ]; then
+    touch preflight
+    for i in $(seq 1 250); do
+        [ ! -e receiver-connected ] || break
+        sleep 0.02
+    done
+    test -f receiver-connected
+fi
+echo ready
+if read -r answer; then echo "$answer" > applied; else touch cancelled; fi
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(
+            dir.path().join("background-python"),
+            helper.to_str().unwrap(),
+        )
+        .unwrap();
+        let wait_for = |name: &str| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !dir.path().join(name).exists() {
+                assert!(Instant::now() < deadline, "timed out waiting for {name}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let channel = Channel::Preview(Preview {
+            helper_dir: dir.path().to_owned(),
+            bundle: None,
+        });
+        let receiver = Activity::default();
+        let activity = receiver.clone();
+        let controls = Arc::new(Mutex::new(Controls {
+            automatic: true,
+            manual: false,
+            generation: 0,
+            status: "",
+        }));
+        let (_notify, wake) = mpsc::sync_channel(1);
+        let (exit, requests) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            run_worker(channel, receiver, controls, wake, exit, Duration::ZERO);
+        });
+
+        wait_for("preflight");
+        assert!(activity.observe(SessionState::Connected));
+        fs::write(dir.path().join("receiver-connected"), b"").unwrap();
+        wait_for("cancelled");
+        assert!(requests.try_recv().is_err());
+        assert!(!dir.path().join("applied").exists());
+
+        assert!(activity.observe(SessionState::Disconnected));
+        requests.recv_timeout(Duration::from_secs(8)).unwrap();
+        worker.join().unwrap();
+        wait_for("applied");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("applied")).unwrap(),
+            "apply\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("checks")).unwrap(),
+            "checked\n"
+        );
+        assert!(!activity.observe(SessionState::Connected));
+        assert!(!touch::update_idle());
+    }
 
     #[cfg(unix)]
     #[test]
