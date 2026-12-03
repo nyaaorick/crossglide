@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -127,7 +128,7 @@ def check_rebind(port):
         probe.listen()
 
 
-def check_tray(exe, env, config, state, browse, index, address, tray_menu):
+def check_tray(exe, env, config, state, browse, index, dns, tray_menu):
     with running([exe], env) as (tray, tray_output, _):
         def holds_lock():
             tray_output()
@@ -149,24 +150,25 @@ def check_tray(exe, env, config, state, browse, index, address, tray_menu):
             tray_output()
             return (config / "agent.log").read_text()
 
-        state.mkdir()
-        identity = state / "device-id"
-        identity.write_bytes(b"")
+        # A file where the state directory should be blocks the first launch.
+        state.touch()
         click_menu(tray.pid, "Start AirPlay receiver")
-        wait_for("the tray to report startup failure", lambda:
-                 "AirPlay receiver failed: invalid device ID length" in log())
+        wait_for("the tray to report startup failure", lambda: "AirPlay receiver failed" in log())
         require_no_listeners(tray.pid)
         require(not browse_events(browse(), index), "Failed tray startup advertised a receiver")
-        identity.unlink()
+        state.unlink()
 
         click_menu(tray.pid, "Start AirPlay receiver")
-        ready = wait_for("the tray to report its listening port", lambda:
-                         re.search(r"AirPlay receiver listening on TCP (\d+)", log()))
-        port = int(ready[1])
         expected = [("Add", "Crossglide")]
         wait_for("tray announcement", lambda: browse_events(browse(), index) == expected)
+        with running([*dns, "-L", "Crossglide", SERVICE, "local."], env) as (_, lookup, _):
+            srv = wait_for("UxPlay listener on the physical LAN", lambda: re.search(
+                rf"can be reached at \S+:(\d+) \(interface {index}\)", lookup()))
+            port = int(srv[1])
         owners = output("/usr/sbin/lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN")
-        require(owners == str(tray.pid), f"Unexpected listening PID(s): {owners}")
+        require(owners.isdigit(), f"Expected one listening PID, got {owners}")
+        parent = output("/bin/ps", "-o", "ppid=", "-p", owners)
+        require(parent == str(tray.pid), "The listening process is not owned by the tray")
 
         panel_query = ('tell application "System Events" to tell '
                        f'(first application process whose unix id is {tray.pid}) '
@@ -174,18 +176,16 @@ def check_tray(exe, env, config, state, browse, index, address, tray_menu):
         require(output("/usr/bin/osascript", "-e", panel_query) == "false",
                 "Connection panel was already open")
         click_menu(tray.pid, "Open connection panel")
-        wait_for("connection panel while accept is pending", lambda:
+        wait_for("connection panel while UxPlay is listening", lambda:
                  output("/usr/bin/osascript", "-e", panel_query) == "true")
 
-        peer = connect(address, port)
-        wait_for(f"tray receiver to accept {peer}", lambda: f"AirPlay receiver accepted {peer}" in log())
         click_menu(tray.pid, "Stop AirPlay receiver")
         wait_for("the tray to report stop completion", lambda: "AirPlay receiver stopped" in log())
         expected.append(("Rmv", "Crossglide"))
         wait_for("tray withdrawal", lambda: browse_events(browse(), index) == expected)
         check_rebind(port)
-        print(f"Tray PID {tray.pid} recovered from invalid identity, opened the connection panel "
-              f"while listening, accepted {peer}, withdrew, and released port {port}", flush=True)
+        print(f"Tray PID {tray.pid} recovered from a failed start, opened the connection panel "
+              f"with receiver PID {owners} listening, withdrew and released port {port}", flush=True)
         return expected
 
 
@@ -223,6 +223,11 @@ def verify(app, home, tray_menu):
     output("/usr/bin/codesign", "--verify", "--strict", app)
     require(output("/usr/bin/lipo", "-archs", exe) == "arm64", "Expected the arm64 executable")
     env = {"HOME": str(home), "PATH": SYSTEM_PATH}
+    if tray_menu:
+        backend = os.environ.get("CROSSGLIDE_UXPLAY") or shutil.which("uxplay")
+        require(backend and Path(backend).is_absolute() and os.access(backend, os.X_OK),
+                "Set CROSSGLIDE_UXPLAY to the installed UxPlay executable")
+        env["CROSSGLIDE_UXPLAY"] = backend
     config = home / "Library/Application Support/crossglide"
     state = config / "airplay"
     device, index, address = physical_lan()
@@ -230,11 +235,11 @@ def verify(app, home, tray_menu):
     print(f"Checking {exe} on {device} (interface {index}, {address})", flush=True)
     with running([*dns, "-B", SERVICE, "local."], env) as (_, browse, _):
         wait_for("Bonjour browser startup", lambda: "...STARTING..." in browse())
-        expected = check_tray(exe, env, config, state, browse, index, address, tray_menu)
+        expected = check_tray(exe, env, config, state, browse, index, dns, tray_menu)
         previous_id = None
         for stop in ("SIGINT", "SIGTERM", "broken pipe"):
-            with running([exe, "airplay", "start", state], env) as (receiver, log, errors):
-                ready = wait_for("installed airplay start command to report its listener",
+            with running([exe, "airplay", "discover", state], env) as (receiver, log, errors):
+                ready = wait_for("installed airplay discover command to report its listener",
                                  lambda: re.search(r"is listening on TCP (\d+)\.", log()))
                 port = int(ready[1])
                 expected.append(("Add", "Crossglide"))
@@ -245,7 +250,7 @@ def verify(app, home, tray_menu):
                 previous_id = identity
                 owners = output("/usr/sbin/lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN")
                 require(owners == str(receiver.pid), f"Unexpected listening PID(s): {owners}")
-                rival = subprocess.run([exe, "airplay", "start", state], env=env,
+                rival = subprocess.run([exe, "airplay", "discover", state], env=env,
                                        capture_output=True, timeout=TIMEOUT)
                 require(rival.returncode == 1 and b"state directory is in use" in rival.stderr,
                         "A competing start did not report the receiver directory lock")
