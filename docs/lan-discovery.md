@@ -12,7 +12,7 @@ Leave `server = ""` on the PC for automatic connection. On each automatic attemp
 
 ## Check the path with a VPN
 
-On the Mac, run `route -n get <PC-LAN-IP>` and note the interface. Capture traffic on the physical interface with `sudo tcpdump -ni <interface> 'udp port 24800 or udp port 24801'` (substitute your configured ports if needed). Refresh the list, select the peer, stop and restart the peer, then repeat after the peer gets a different LAN address. Compare the name and availability in the UI with the discovery packets, and the new address and QUIC traffic with the PC agent’s “connecting to … via … from …” log entries.
+On the Mac, run `route -n get <PC-LAN-IP>` and note the interface. Capture traffic on the physical interface with `sudo tcpdump -ni <interface> 'udp port 24800 or udp port 24801'` (substitute your configured ports if needed). Refresh the list, select the peer, stop and restart the peer, then repeat after the peer gets a different LAN address. Compare the name and availability in the UI with the discovery packets. The tray’s “LAN device selected” log entry records the advertised fingerprint, peer address, interface and source address. Compare that route with the capture and the PC agent’s “connecting to … via … from …” entries.
 
 Repeat with Clash Verge Rev / Mihomo TUN enabled. Record the physical interface, source address, subnet and TUN settings on each host. If TUN auto-routing captures traffic for the peer’s LAN, add the observed physical subnet to the existing Mihomo `tun.route-exclude-address` list on the affected host. For example, a Wi-Fi interface on `192.168.50.0/24` would use the following entry.
 

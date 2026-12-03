@@ -123,6 +123,11 @@ impl Agent {
         else {
             return;
         };
+        tracing::info!(
+            name = %peer.name, fingerprint = %identity, address = %peer.route.address,
+            interface = %peer.route.interface, source = %peer.route.source, ?action,
+            "LAN device selected"
+        );
         let message = match action {
             Selection::Connected | Selection::Incompatible => return,
             Selection::Pair => {
