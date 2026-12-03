@@ -4,12 +4,12 @@ $ErrorActionPreference = 'Stop'
 function Read-MsiValue($database, $query) {
     $view = $database.OpenView($query)
     try {
-        $view.Execute()
+        [void]$view.Execute()
         $record = $view.Fetch()
         if (!$record) { throw "Missing MSI record for $query" }
         $record.StringData(1)
     } finally {
-        $view.Close()
+        [void]$view.Close()
     }
 }
 
