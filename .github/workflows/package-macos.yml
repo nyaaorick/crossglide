@@ -90,8 +90,10 @@ jobs:
         id: seal
         env:
           FIXTURE: ${{ inputs.fixture }}
+          SPARKLE_PUBLIC_KEY: ${{ inputs.production && vars.MACOS_SPARKLE_PUBLIC_KEY || '' }}
         run: |
           args=()
+          if [[ -n "$SPARKLE_PUBLIC_KEY" ]]; then args+=(--sparkle-public-key "$SPARKLE_PUBLIC_KEY"); fi
           if [[ "$FIXTURE" == true ]]; then args+=(--fixture); fi
           python3 packaging/macos/package.py "${args[@]}"
           cd target/package-macos
@@ -131,6 +133,20 @@ jobs:
           export PACKAGE_KEY="$(cat "$RUNNER_TEMP/package-key")"
           python3 packaging/macos/handoff.py target/download-macos --sha256 "$SHA256" --version "$version" "${args[@]}"
           echo "Accepted Mac artifact $ARTIFACT_ID from $GITHUB_SHA on $(uname -m), version $version, ZIP SHA-256 $SHA256." >> "$GITHUB_STEP_SUMMARY"
+      - name: Exercise the signed feed and installed rollback
+        if: github.event_name == 'workflow_dispatch' && !inputs.production && !inputs.fixture
+        shell: bash
+        run: |
+          set -o pipefail
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          python3 -B packaging/macos/run_sparkle_smoke.py target/download-macos/*.zip 2>&1 | tee "$RUNNER_TEMP/sparkle-smoke.log"
+      - name: Keep installed update evidence
+        if: always() && github.event_name == 'workflow_dispatch' && !inputs.production && !inputs.fixture
+        uses: actions/upload-artifact@v4
+        with:
+          name: Crossglide-Sparkle-smoke-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sparkle-smoke.log
+          if-no-files-found: warn
       - name: Remove the temporary signing keychain
         if: always() && inputs.production
         run: |

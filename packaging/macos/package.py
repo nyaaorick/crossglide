@@ -2,6 +2,7 @@
 """在 macOS 上生成保留签名的 Crossglide 测试产物。"""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -104,7 +105,29 @@ def notices(resources, packages, target):
 FIXTURE_NOTICE = "The Crossglide handoff fixture links only the macOS system runtime.\n"
 
 
-def package(fixture=False, destination=OUTPUT, fixture_version=None):
+def update_metadata(public_key, test_feed=None):
+    """Seal the channel and its verification key into the bundle before signing."""
+    if public_key is None and test_feed is None:
+        return {}
+    if not public_key or len(base64.b64decode(public_key, validate=True)) != 32:
+        raise ValueError("Supply a base64-encoded Ed25519 public key")
+    from sparkle_feed import STABLE_FEED
+    return {
+        "SUPublicEDKey": public_key,
+        "SUFeedURL": test_feed.resolve().as_uri() if test_feed else STABLE_FEED,
+        "SURequireSignedFeed": True,
+        "CrossglideUpdateChannel": "test" if test_feed else "stable",
+    }
+
+
+def package(fixture=False, destination=OUTPUT, fixture_version=None, *, public_key=None, test_feed=None):
+    update = update_metadata(public_key, test_feed)
+    identity = os.environ.get("CROSSGLIDE_SIGN_IDENTITY", "-")
+    if update:
+        if test_feed and identity != "-":
+            raise ValueError("Test feeds require ad-hoc package signing")
+        if not test_feed and (fixture or identity == "-" or not os.environ.get("CROSSGLIDE_NOTARY_PROFILE")):
+            raise ValueError("Stable feeds require a Developer ID and notarized release package")
     os.chdir(ROOT)
     target = next(line.split()[1] for line in output("rustc", "-vV").splitlines()
                   if line.startswith("host:"))
@@ -143,13 +166,13 @@ def package(fixture=False, destination=OUTPUT, fixture_version=None):
             plistlib.dump(dict(CFBundleIdentifier=BUNDLE_ID, CFBundleExecutable="crossglide",
                                CFBundleName="Crossglide", CFBundlePackageType="APPL",
                                CFBundleShortVersionString=version, CFBundleVersion=version,
-                               LSUIElement=True, NSLocalNetworkUsageDescription="连接局域网中的配对设备。"), plist)
+                               LSUIElement=True, NSLocalNetworkUsageDescription="连接局域网中的配对设备。",
+                               **update), plist)
         if fixture:
             shutil.copyfile(ROOT / "LICENSE", resources / "LICENSE")
             (resources / "THIRD-PARTY.txt").write_text(FIXTURE_NOTICE)
         else:
             notices(resources, metadata["packages"], target)
-        identity = os.environ.get("CROSSGLIDE_SIGN_IDENTITY", "-")
         signing = ["codesign", "--force", "--options", "runtime", "--sign", identity]
         if identity != "-":
             signing.append("--timestamp")
@@ -188,4 +211,7 @@ def package(fixture=False, destination=OUTPUT, fixture_version=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixture", action="store_true")
-    package(parser.parse_args().fixture)
+    parser.add_argument("--sparkle-public-key", help="Base64 Ed25519 public key to pin in the signed app")
+    parser.add_argument("--sparkle-test-feed", type=Path, help="Local test appcast path for an ad-hoc build")
+    args = parser.parse_args()
+    package(args.fixture, public_key=args.sparkle_public_key, test_feed=args.sparkle_test_feed)
