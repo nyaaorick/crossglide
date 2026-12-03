@@ -1338,12 +1338,15 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "socket-pktinfo",
+ "socket2",
  "tempfile",
  "tokio",
  "tokio-util",
  "toml 1.1.6+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
