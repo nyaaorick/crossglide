@@ -34,7 +34,7 @@ For personal/v0.1.6, the Linux runner exercised the request and completion handl
 cargo test --locked -p crossglide-ui tray_receiver_lifecycle -- --ignored
 ```
 
-The control started off. An empty `device-id` caused startup to fail, returned the action to **Start AirPlay receiver**, and released the state directory lock. After removing that file, the same control started successfully and reported the address of a loopback TCP client. Stop completed with the next accept pending. A new wildcard listener bound the released port. The check also restarted the receiver, requested tray shutdown while listening, and rebound that port.
+The control started off. An empty `device-id` caused startup to fail, returned the action to **Start AirPlay receiver**, and released the state directory lock. After removing that file, the same control started successfully and reported the address of a loopback TCP client. The headless event queue dispatched a panel input-switch request both after the failure and while the receiver waited for the client. In each case the panel handler delivered the requested target to the test callback. Stop completed with the next accept pending. A new wildcard listener bound the released port. The check also restarted the receiver, requested tray shutdown while listening, and rebound that port.
 
 The native menu click, visible GPUI panel and macOS Bonjour observations for this change were skipped on the Linux runner. The packaged Mac check below covers those observations. Native Screen Mirroring selection belongs to #28, and authorization and video belong to #12.
 

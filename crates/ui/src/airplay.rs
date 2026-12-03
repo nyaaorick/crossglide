@@ -167,16 +167,24 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::panel::{InputState, PanelStatus};
+    use crossglide_agent::touch::OwnerTarget;
     use std::fs;
     use std::net::{Ipv4Addr, TcpStream};
     use std::sync::mpsc;
     use std::time::Duration;
     use tempfile::tempdir;
 
+    #[derive(Debug)]
+    enum UiEvent {
+        AirPlay(Event),
+        SwitchInput(OwnerTarget),
+    }
+
     struct Tray {
         control: Control,
-        sender: mpsc::Sender<Event>,
-        events: mpsc::Receiver<Event>,
+        sender: mpsc::Sender<UiEvent>,
+        events: mpsc::Receiver<UiEvent>,
     }
 
     impl Tray {
@@ -192,14 +200,41 @@ mod tests {
         fn click(&mut self, dir: &Path) {
             let sender = self.sender.clone();
             self.control.toggle(dir.into(), move |event| {
-                let _ = sender.send(event);
+                let _ = sender.send(UiEvent::AirPlay(event));
             });
         }
 
         fn next(&self) -> Event {
-            self.events
+            match self
+                .events
                 .recv_timeout(Duration::from_secs(20))
                 .expect("receiver completion")
+            {
+                UiEvent::AirPlay(event) => event,
+                other => panic!("unexpected UI event: {other:?}"),
+            }
+        }
+
+        // Dispatch an ordinary input control on the test event queue. The panel
+        // uses this same request handler before it schedules work on the agent.
+        fn switch_input(&self) {
+            let panel = PanelStatus {
+                headline: String::new(),
+                detail: String::new(),
+                input: InputState::Mac,
+                pending: false,
+                peers: Vec::new(),
+            };
+            self.sender
+                .send(UiEvent::SwitchInput(OwnerTarget::Windows))
+                .unwrap();
+            let event = self.events.recv_timeout(Duration::from_secs(2)).unwrap();
+            let UiEvent::SwitchInput(target) = event else {
+                panic!("unexpected UI event: {event:?}")
+            };
+            let mut requested = None;
+            panel.request(target, |target| requested = Some(target));
+            assert_eq!(requested, Some(OwnerTarget::Windows));
         }
 
         fn fail_start(&mut self, dir: &Path) -> anyhow::Result<()> {
@@ -244,6 +279,7 @@ mod tests {
         assert!(!state.exists());
         fs::create_dir(&state)?;
         tray.fail_start(&state)?;
+        tray.switch_input();
         tray.click(&state);
         let event = tray.next();
         let Event::Started(port) = event else {
@@ -251,6 +287,7 @@ mod tests {
         };
         tray.control.complete(event);
         assert_eq!(tray.control.menu(), ("Stop AirPlay receiver", true));
+        tray.switch_input();
         let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
         let peer = client.local_addr()?;
         drop(client);
