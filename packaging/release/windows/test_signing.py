@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import gate
 import signing
+import stable
 
 
 class FixtureService:
@@ -156,6 +157,25 @@ class SigningRelease(unittest.TestCase):
         self.assertEqual(self.calls, ["verify-exe", "package", "verify-msi"])
         self.assertEqual(final["sha256"], hashlib.sha256(self.signed_msi.read_bytes()).hexdigest())
         self.assertNotEqual(final["sha256"], os.environ["MSI_SHA256"])
+
+    def test_stable_release_consumes_only_the_reviewed_signed_msi(self):
+        self.package_signed_exe()
+        self.request("msi")
+        final = self.phase("accept-msi")
+        stage = self.root / "release"
+        identity = gate.identity()
+        gate.make_fixture(stage, identity)
+        package, manifest, checksum = gate.paths(stage, identity)
+        for field, replacement in (("commit", "0" * 40), ("sha256", "0" * 64),
+                                   ("target", "i686"), ("publisher", "CN=Other"),
+                                   ("msi_request_id", final["exe_request_id"])):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                stable.stage_signed(stage, self.signed_msi, dict(final, **{field: replacement}), PUBLISHER)
+            self.assertEqual(package.read_bytes(), gate.FIXTURE)
+        stable.stage_signed(stage, self.signed_msi, final, PUBLISHER)
+        self.assertEqual(package.read_bytes(), self.signed_msi.read_bytes())
+        self.assertEqual(json.loads(manifest.read_bytes())["exe_sha256"], gate.digest(self.signed_exe))
+        self.assertEqual(checksum.read_bytes(), f"{final['sha256']}  {package.name}\n".encode())
 
     def check_blocked(self, kind, decision, error):
         signed = self.signed_exe if kind == "exe" else self.signed_msi

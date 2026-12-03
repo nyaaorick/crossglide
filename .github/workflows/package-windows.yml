@@ -12,6 +12,14 @@ on:
         description: Select metadata, fixture or candidate handoff
         type: string
         default: metadata
+      stable:
+        description: Verify the approved SignPath MSI for the combined stable release
+        type: boolean
+        default: false
+    secrets:
+      signed_msi_url:
+        description: HTTPS download of the reviewed SignPath result
+        required: false
     outputs:
       artifact_id:
         description: Immutable upload ID
@@ -72,6 +80,19 @@ jobs:
           "CROSSGLIDE_SIGN_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
       - name: 构建并签名
         run: python packaging/windows/package.py
+      - name: Stage the exact MSI from the approved signing record
+        if: inputs.stable
+        shell: bash
+        env:
+          MSI_URL: ${{ secrets.signed_msi_url }}
+          SIGNPATH_PUBLISHER: ${{ vars.WINDOWS_UPDATE_PUBLISHER }}
+        run: |
+          [[ "$MODE" == candidate && "$MSI_URL" == https://* ]]
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          git show "FETCH_HEAD:packaging/release/windows/signed/$GITHUB_SHA.json" > "$RUNNER_TEMP/result.json"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            --output "$RUNNER_TEMP/signed.msi" --url "$MSI_URL"
+          python -B packaging/release/windows/stable.py "$STAGE" "$RUNNER_TEMP/signed.msi" "$RUNNER_TEMP/result.json"
       - name: 准备配对端和原生菜单自动化
         shell: pwsh
         run: |
@@ -81,6 +102,9 @@ jobs:
       - name: 从开始菜单启动并验证安装生命周期
         timeout-minutes: 10
         shell: pwsh
+        env:
+          STABLE_MSI: ${{ inputs.stable }}
+          SIGNPATH_PUBLISHER: ${{ vars.WINDOWS_UPDATE_PUBLISHER }}
         run: ./packaging/windows/verify.ps1
       - name: Upgrade the installed tray through its signed MSI update entry point
         timeout-minutes: 40

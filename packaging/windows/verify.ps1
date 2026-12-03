@@ -21,6 +21,14 @@ function LoginCommand {
 }
 function CheckSignature($file) {
     $sig = Get-AuthenticodeSignature $file
+    if ($env:STABLE_MSI -eq 'true') {
+        if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_PUBLISHER) -or
+            $sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or
+            $sig.SignerCertificate.Subject -cne $env:SIGNPATH_PUBLISHER) {
+            throw "Expected the approved embedded release signature on $file"
+        }
+        return
+    }
     if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:CROSSGLIDE_SIGN_THUMBPRINT) {
         throw "签名验证失败：$file"
     }

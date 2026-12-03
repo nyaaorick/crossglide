@@ -50,7 +50,7 @@ def generate(directory, key, output, *, fixture=False):
     else:
         # Use the producer receipts as signing authority throughout the operation.
         record = assets.manifest()
-        assets.verify(directory, record)
+        assets.verify_handoffs(directory, record)
     if record["distribution"] != ("fixture" if fixture else "candidate"):
         raise ValueError("Release distribution differs from the requested feed")
     if record["repository"] != "nyaaorick/crossglide":
