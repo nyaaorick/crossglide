@@ -18,6 +18,7 @@ SPARKLE = "{" + NAMESPACE + "}"
 TARGETS = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 SIGNING_PREFIX = b"<!-- sparkle-signatures:\n"
+ED25519_SPKI = bytes.fromhex("302a300506032b6570032100")
 MAX_FEED = 4 * 1024 * 1024
 
 
@@ -48,7 +49,7 @@ def verify(path, public_key, signature):
     with tempfile.TemporaryDirectory() as temporary:
         key_file = Path(temporary) / "public.der"
         sig_file = Path(temporary) / "signature"
-        key_file.write_bytes(bytes.fromhex("302a300506032b6570032100") + key)
+        key_file.write_bytes(ED25519_SPKI + key)
         sig_file.write_bytes(sig)
         result = subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin",
                                  "-keyform", "DER", "-inkey", key_file, "-sigfile", sig_file,
@@ -93,7 +94,10 @@ def select(feed_url, public_key, current, arch, *, fixture=False):
         xml.write(content)
         xml.flush()
         verify(xml.name, public_key, match[1])
-    root = ET.fromstring(content)
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError as error:
+        raise ValueError("Malformed Sparkle appcast") from error
     if root.tag != "rss" or root.find("channel") is None:
         raise ValueError("Invalid Sparkle RSS feed")
 

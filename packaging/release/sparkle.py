@@ -4,10 +4,13 @@ import argparse
 import base64
 import json
 import os
+import plistlib
+import shutil
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import zipfile
 from xml.etree import ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
@@ -26,6 +29,21 @@ def sign(path, key):
     return base64.b64encode(signature).decode("ascii")
 
 
+def public_key(key):
+    der = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])
+    if len(der) != 44 or not der.startswith(feed.ED25519_SPKI):
+        raise ValueError("Expected an Ed25519 private key")
+    return base64.b64encode(der[-32:]).decode("ascii")
+
+
+def verify_stable_pin(archive, pin):
+    with zipfile.ZipFile(archive) as bundle:
+        info = plistlib.loads(bundle.read("Crossglide.app/Contents/Info.plist"))
+    if (info.get("SUPublicEDKey") != pin or info.get("SUFeedURL") != feed.STABLE_FEED
+            or info.get("CrossglideUpdateChannel") != "stable"):
+        raise ValueError("Release ZIP must pin this signing key and stable feed")
+
+
 def generate(directory, key, output, *, fixture=False):
     record = json.loads((directory / "updater-assets.json").read_bytes())
     if record["distribution"] != ("fixture" if fixture else "candidate"):
@@ -41,6 +59,7 @@ def generate(directory, key, output, *, fixture=False):
     xml = ET.Element("rss", version="2.0")
     channel = ET.SubElement(xml, "channel")
     ET.SubElement(channel, "title").text = "Crossglide updates"
+    pin = public_key(key)
     seen = set()
     for asset in record["assets"]:
         if asset["platform"] != "macos":
@@ -52,7 +71,19 @@ def generate(directory, key, output, *, fixture=False):
             raise ValueError("Unexpected macOS release target or filename")
         seen.add(arch)
         archive = directory / filename
-        assets.check_file(archive, asset["sha256"])
+        # Hash, inspect and sign the very same bytes, even if the input is replaced.
+        if archive.is_symlink() or not archive.is_file():
+            raise ValueError("Expected a regular macOS release ZIP")
+        with tempfile.NamedTemporaryFile() as snapshot:
+            with archive.open("rb") as source:
+                shutil.copyfileobj(source, snapshot)
+            snapshot.flush()
+            path = Path(snapshot.name)
+            assets.check_file(path, asset["sha256"])
+            if not fixture:
+                verify_stable_pin(path, pin)
+            signature = sign(path, key)
+            length = path.stat().st_size
         url = ((output.resolve().parent / filename).as_uri() if fixture
                else f"{feed.RELEASES}/download/v{version}/{filename}")
         item = ET.SubElement(channel, "item")
@@ -62,8 +93,8 @@ def generate(directory, key, output, *, fixture=False):
         if fixture:
             ET.SubElement(item, feed.SPARKLE + "channel").text = "test"
         ET.SubElement(item, "enclosure", {
-            "url": url, "type": "application/octet-stream", "length": str(archive.stat().st_size),
-            feed.SPARKLE + "os": "macos", feed.SPARKLE + "edSignature": sign(archive, key),
+            "url": url, "type": "application/octet-stream", "length": str(length),
+            feed.SPARKLE + "os": "macos", feed.SPARKLE + "edSignature": signature,
         })
     if not seen:
         raise ValueError("No macOS release ZIP")
