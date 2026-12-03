@@ -15,11 +15,13 @@ gh workflow run release.yml --ref "$ref" -f commit="$commit" -f distribution=fix
 gh run list --workflow release.yml --commit "$commit"
 ```
 
-An authorized workflow on the reviewed commit can invoke the same checks directly.
+An authorized workflow on the reviewed commit can invoke the same checks directly. The caller permits the conditional publication job to write a Release. Every job executed in fixture mode uses read-only repository permissions.
 
 ```yaml
 jobs:
   installers:
+    permissions:
+      contents: write
     uses: ./.github/workflows/release.yml
     with:
       commit: ${{ github.sha }}

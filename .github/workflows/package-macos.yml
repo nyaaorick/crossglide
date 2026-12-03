@@ -50,6 +50,7 @@ permissions:
 
 jobs:
   package:
+    if: ${{ !startsWith(github.event_name, 'pull_request') && github.event_name != 'merge_group' }}
     runs-on: macos-latest
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
@@ -85,8 +86,6 @@ jobs:
           NOTARY_KEY_ID: ${{ secrets.notary_key_id }}
           NOTARY_ISSUER: ${{ secrets.notary_issuer }}
         run: bash packaging/macos/signing-keychain.sh
-      - uses: Swatinem/rust-cache@v2
-        if: ${{ !inputs.fixture }}
       - name: Build the signed bundle and seal the verified ZIP
         id: seal
         env:

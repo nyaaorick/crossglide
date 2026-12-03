@@ -62,6 +62,7 @@ permissions:
 
 jobs:
   source:
+    if: ${{ !startsWith(github.event_name, 'pull_request') && github.event_name != 'merge_group' }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.check.outputs.version }}
@@ -130,7 +131,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rust-docs
-      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -264,5 +264,7 @@ jobs:
             target/release-assets/*
           gh release download "$GITHUB_REF_NAME" --dir target/release-download
           python3 packaging/release/assets.py verify target/release-download
+          git fetch --no-tags origin "$GITHUB_REF"
+          [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$GITHUB_SHA" ]]
           gh release edit "$GITHUB_REF_NAME" --draft=false
           echo "Published verified installers for $GITHUB_SHA: https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME" >> "$GITHUB_STEP_SUMMARY"
