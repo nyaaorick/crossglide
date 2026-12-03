@@ -54,7 +54,7 @@ class WindowsWorkflow(unittest.TestCase):
                          "metadata")
         self.assertNotIn("distribution", yaml(PACKAGE)["true"]["workflow_dispatch"]["inputs"])
         self.assertEqual(self.job["env"]["MODE"], "${{ inputs.distribution || 'metadata' }}")
-        self.assertEqual(self.job["if"], "github.event_name == 'workflow_dispatch' || github.event_name == 'push'")
+        self.assertEqual(self.job["if"], "${{ !startsWith(github.event_name, 'pull_request') && github.event_name != 'merge_group' }}")
         self.assertEqual(set(yaml(PACKAGE)["true"]), {"workflow_dispatch", "workflow_call"})
         self.assertEqual(set(self.preview["true"]), {"workflow_dispatch", "workflow_call"})
         self.env["MODE"] = "metadata"

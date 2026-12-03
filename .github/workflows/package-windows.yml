@@ -29,7 +29,7 @@ permissions:
 jobs:
   package:
     name: Verify the installed x86_64 MSI
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    if: ${{ !startsWith(github.event_name, 'pull_request') && github.event_name != 'merge_group' }}
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       sha256: ${{ steps.select.outputs.sha256 }}
