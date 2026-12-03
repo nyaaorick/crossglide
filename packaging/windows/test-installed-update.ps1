@@ -202,7 +202,7 @@ foreach ($fault in 'signature', 'publisher', 'architecture', 'digest') {
     }
     Assert-Rejected { Act Commit } "post-prepare $fault change"
     Assert-True ($script:msiCalls.Count -eq 0) "Commit changed the installation on $fault failure"
-    Start-Installed $baseline
+    Assert-True (($script:starts -join ',') -ceq $baseline) 'Commit rejection did not restart the working app'
 }
 foreach ($enabled in $true, $false) {
     Reset-Install
@@ -237,3 +237,30 @@ foreach ($interrupt in $false, $true) {
     $record = Get-Content -LiteralPath $journalFile -Raw | ConvertFrom-Json
     Assert-True ($record.phase -ceq 'current' -and $record.current.version -ceq $baseline) 'Rollback journal is incomplete'
 }
+
+# The approved public subject can be the Foundation's. Serve both release URLs
+# from the local handoff while exercising the production channel and cache.
+Reset-Install
+$TestThumbprint = ''
+$Publisher = $approvedSubject
+$InstalledMsi = ''
+$Manifest = "https://github.com/nyaaorick/crossglide/releases/download/v$releaseVersion/updater-assets.json"
+$publicRelease = $json | ConvertFrom-Json
+$publicRelease.distribution = 'candidate'
+function Invoke-WebRequest([switch]$UseBasicParsing, $Uri, $OutFile, $TimeoutSec) {
+    $download = 'https://github.com/nyaaorick/crossglide/releases/download'
+    switch -CaseSensitive ($Uri) {
+        $Manifest { [IO.File]::WriteAllText($OutFile, ($publicRelease | ConvertTo-Json -Depth 8)) }
+        "$download/v$releaseVersion/$($windows.file)" { [IO.File]::Copy($msi, $OutFile) }
+        "$download/v$baseline/Crossglide-$baseline-windows-x86_64.msi" { [IO.File]::Copy($oldMsi, $OutFile) }
+        default { throw "Unexpected release URL $Uri" }
+    }
+}
+Stage
+$script:signerSubject = 'CN=Other approved Windows publisher'
+Assert-Rejected { Act Commit } 'a different public publisher at commit'
+Assert-True ($script:msiCalls.Count -eq 0) 'Changed the working installation after signer rejection'
+$script:signerSubject = $approvedSubject
+Assert-True ((Act Commit) -eq 0) 'Public upgrade did not commit'
+$cache = Join-Path $env:LOCALAPPDATA 'CrossglideUpdate'
+Assert-True (@(Get-ChildItem -LiteralPath $cache -Filter '*.msi').Count -eq 1) 'Retained unreferenced installers'

@@ -27,7 +27,9 @@ function Select-UpdateAsset($release, $currentVersion, [bool]$fixture) {
         throw 'Unexpected release source or distribution channel'
     }
     $v = ConvertTo-StableVersion $release.version
-    $assets = @($release.assets | Where-Object { $_.platform -ceq 'windows' -and
+    $assets = @($release.assets | Where-Object {
+        $_.platform -is [string] -and $_.target -is [string] -and $_.architecture -is [string] -and
+        $_.platform -ceq 'windows' -and
         $_.target -ceq 'x86_64-pc-windows-msvc' -and $_.architecture -ceq 'x86_64' })
     if ($assets.Count -ne 1 -or $assets[0].file -isnot [string] -or $assets[0].sha256 -isnot [string] -or
         $assets[0].file -cne "Crossglide-$v-windows-x86_64.msi" -or
@@ -38,8 +40,9 @@ function Select-UpdateAsset($release, $currentVersion, [bool]$fixture) {
 }
 
 function Assert-Host {
-    if (![Environment]::Is64BitProcess -or
-        @(Get-CimInstance Win32_Processor | Where-Object Architecture -ne 9).Count) {
+    $processors = @(Get-CimInstance Win32_Processor)
+    if (![Environment]::Is64BitProcess -or !$processors.Count -or
+        @($processors | Where-Object Architecture -ne 9).Count) {
         throw 'The installed updater requires native x64 Windows'
     }
 }
@@ -130,7 +133,7 @@ function Assert-Package($path, $version, $registration) {
 
 function Copy-Source($source, $path) {
     if ($source -match '^https://') {
-        Invoke-WebRequest -UseBasicParsing -Uri $source -OutFile $path
+        Invoke-WebRequest -UseBasicParsing -Uri $source -OutFile $path -TimeoutSec 90
     } elseif ($source -and $source -notmatch '^\w+://') {
         [IO.File]::Copy([IO.Path]::GetFullPath($source), $path, $true)
     } else { throw 'Expected a local file or HTTPS URL' }

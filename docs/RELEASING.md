@@ -58,7 +58,7 @@ For a manual candidate run, configure the repository secrets `MACOS_DEVELOPER_ID
 
 The Windows entry in `updater-assets.json` maps the release version to `Crossglide-VERSION-windows-x86_64.msi` next to the manifest on the same Release. It must identify platform `windows`, architecture `x86_64`, target `x86_64-pc-windows-msvc` and the MSI SHA-256. The installed updater accepts a newer stable three-part MSI version. Preparation and commit check the MSI’s Windows Installer platform, UpgradeCode, product and tray versions, digest and trusted embedded Authenticode signature.
 
-Run these commands from PowerShell as the user who installed Crossglide. Supply a downloaded release manifest or its HTTPS URL. For the first update, you can supply the original signed installer registered for this installation. The updater retains the working package across updates.
+Run these commands from PowerShell as the user who installed Crossglide. Supply a downloaded release manifest or its HTTPS URL. On the first update, the updater fetches the working MSI from its `vVERSION` Release and matches its product and package codes to the installed registration. You can also supply that signed installer as a local file. Subsequent updates reuse the retained MSI.
 
 ```powershell
 $tray = Join-Path $env:LOCALAPPDATA 'Crossglide\crossglide.exe'
