@@ -108,14 +108,16 @@ def launch(app, ready):
 
 
 class Transaction:
-    def __init__(self, app):
+    def __init__(self, app, state=None):
+        if state is None:
+            state = preview_source.INSTALL
         home_apps = Path.home().resolve() / "Applications"
         self.app = app.parent.resolve() / app.name
         if (app.is_symlink() or self.app.name != "Crossglide.app"
                 or self.app.parent not in (Path("/Applications"), home_apps)):
             raise ValueError("Use /Applications/Crossglide.app or ~/Applications/Crossglide.app")
-        self.journal = preview_source.INSTALL / "mac-transaction.json"
-        self.version = preview_source.INSTALL / "installed-version"
+        self.journal = state / "mac-transaction.json"
+        self.version = state / "installed-version"
         self.record = {}
         if self.journal.exists():
             self.record = json.loads(self.journal.read_text())
@@ -147,7 +149,10 @@ class Transaction:
     def current(self):
         return self.version.read_text(encoding="ascii").strip()
 
-    def prepare(self, version):
+    def validate_candidate(self, app, version):
+        return build.validate(app, version, require_adhoc=True)
+
+    def prepare(self, version, stage=None):
         if self.record:
             raise ValueError("A preview transaction already exists. Apply it or run recover first.")
         old = self.current()
@@ -157,14 +162,17 @@ class Transaction:
         self.save("preparing")
         try:
             self.directory.mkdir(mode=0o700)
-            self.record["commit"] = build.build(version, self.other)
-            self.record["new_hash"] = build.validate(self.other, version, require_adhoc=True)
+            if stage is None:
+                self.record["commit"] = build.build(version, self.other)
+            else:
+                stage(self.other)
+            self.record["new_hash"] = self.validate_candidate(self.other, version)
             self.record["new_inode"] = self.other.stat().st_ino
             self.save("prepared")
         except Exception:
             self.clear()
             raise
-        print(f"Prepared {version} at {self.record['commit']} for {self.app}")
+        print(f"Prepared {version} for {self.app}")
 
     def verify_old(self, app):
         if (app.stat().st_ino != self.record["old_inode"]
@@ -183,6 +191,9 @@ class Transaction:
             self.verify_old(self.app)
             self.clear()
 
+        return self.discover_and_prepare()
+
+    def discover_and_prepare(self):
         version = preview_source.newest_version(self.current())
         if version is None:
             return 0
@@ -197,7 +208,7 @@ class Transaction:
                                           <= preview_source.version_tuple(self.current())):
             raise ValueError("The staged version is no longer eligible")
         self.verify_old(self.app)
-        if build.validate(self.other, r["new"], require_adhoc=True) != r["new_hash"]:
+        if self.validate_candidate(self.other, r["new"]) != r["new_hash"]:
             raise ValueError("The staged bundle has changed")
 
     def apply_from_tray(self, pid):
