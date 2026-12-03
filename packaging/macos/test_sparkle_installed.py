@@ -6,6 +6,7 @@ from contextlib import ExitStack
 import ctypes
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -275,6 +276,11 @@ def exercise(root, native=None):
 
         publish(root, feed, key, new, replacement)
         assert transaction().check() == 10
+        tray_pid, = preview.holders(exe) & preview.holders(preview.tray_lock())
+        with (patch("sys.stdin", io.StringIO()), patch("sys.stdout", io.StringIO()) as reply):
+            transaction().apply_from_tray(tray_pid)
+            assert reply.getvalue() == "ready\n"
+        assert transaction().record["phase"] == "prepared"
         with unittest.TestCase().assertRaisesRegex(ValueError, "Quit Crossglide"):
             transaction().apply()
         stop()
@@ -298,9 +304,17 @@ def exercise(root, native=None):
         assert transaction().current() == old
 
         assert transaction().check() == 10
-        stop()
         offset = len(log.read_text())
-        transaction().apply()
+        tray_pid, = preview.holders(exe) & preview.holders(preview.tray_lock())
+
+        class ExitingTray:
+            def readline(self):
+                assert reply.getvalue() == "ready\n"
+                stop()
+                return "apply\n"
+
+        with (patch("sys.stdin", ExitingTray()), patch("sys.stdout", io.StringIO()) as reply):
+            transaction().apply_from_tray(tray_pid)
         assert_running(new, offset)
         assert transaction().current() == new and transaction().check() == 0
         publish(root, feed, key, old, baseline)
