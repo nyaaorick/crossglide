@@ -1,0 +1,13 @@
+name: Build Mac hardware preview
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'hardware/v')
+    uses: ./.github/workflows/package-macos.yml
+    with:
+      handoff: true
+    secrets:
+      package_key: ${{ secrets.HARDWARE_PREVIEW_HANDOFF_KEY }}
