@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-from package import ROOT, notices
+from package import FIXTURE_NOTICE, ROOT, notices
 
 
 def run(*args, **kwargs):
@@ -110,13 +110,35 @@ def verify_resources(resources, target):
         check_resource(resources / "THIRD-PARTY.txt", expected / "THIRD-PARTY.txt")
 
 
-def verify(directory):
+def verify_bundle(mac, manifest, fixture):
+    info = plistlib.loads((mac.app / "Contents/Info.plist").read_bytes())
+    assert info["CFBundleShortVersionString"] == manifest["version"]
+    assert info["CFBundleIdentifier"] == manifest["bundle_id"] == "com.crossglide.tray"
+    assert output("lipo", "-archs", mac.exe) == manifest["architecture"] == output("uname", "-m")
+    assert "host: " + manifest["target"] in output("rustc", "-vV").splitlines()
+    signature = run("codesign", "-dvv", mac.app, capture_output=True, text=True).stderr
+    print(signature, flush=True)
+    assert "Identifier=com.crossglide.tray" in signature and "adhoc" in signature
+    resources = mac.app / "Contents/Resources"
+    if fixture:
+        check_resource(resources / "LICENSE", ROOT / "LICENSE")
+        assert (resources / "THIRD-PARTY.txt").read_text() == FIXTURE_NOTICE
+        assert output(mac.exe) == "Crossglide macOS release handoff fixture"
+    else:
+        verify_resources(resources, manifest["target"])
+
+
+def verify(directory, fixture=False):
     manifest_path, = directory.glob("*.json")
     manifest = json.loads(manifest_path.read_text())
     archive = directory / manifest["file"]
     run("shasum", "-a", "256", "-c", archive.name + ".sha256", cwd=directory)
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == manifest["sha256"]
     print(manifest, flush=True)
+    if fixture:
+        with tempfile.TemporaryDirectory(dir=directory) as work:
+            verify_bundle(Installation(Path(work), archive), manifest, fixture=True)
+        return
     build = output("cargo", "test", "--locked", "-p", "crossglide-ui", "--no-run",
                    "--message-format=json")
     test_bin, = [row["executable"] for row in map(json.loads, build.splitlines())
@@ -126,15 +148,7 @@ def verify(directory):
         peer = Installation(Path(work) / "peer", archive)
         cleanup.callback(mac.stop)
         cleanup.callback(peer.stop)
-        info = plistlib.loads((mac.app / "Contents/Info.plist").read_bytes())
-        assert info["CFBundleShortVersionString"] == manifest["version"]
-        assert info["CFBundleIdentifier"] == manifest["bundle_id"] == "com.crossglide.tray"
-        assert output("lipo", "-archs", mac.exe) == manifest["architecture"] == output("uname", "-m")
-        assert "host: " + manifest["target"] in output("rustc", "-vV").splitlines()
-        signature = run("codesign", "-dvv", mac.app, capture_output=True, text=True).stderr
-        print(signature, flush=True)
-        assert "Identifier=com.crossglide.tray" in signature and "adhoc" in signature
-        verify_resources(mac.app / "Contents/Resources", manifest["target"])
+        verify_bundle(mac, manifest, fixture=False)
         own, remote = mac.first_launch(), peer.first_launch()
         port = free_port()
         mac.pair(remote, "listen", port)

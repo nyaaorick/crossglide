@@ -1,20 +1,27 @@
-name: 构建 macOS 应用包
+name: Build and verify the macOS package
 on:
   workflow_dispatch:
   workflow_call:
     inputs:
       handoff:
-        description: 使用调用方密钥交接公开仓库的 ZIP
+        description: Encrypt the Mac ZIP with the caller's key
         type: boolean
         default: true
+      fixture:
+        description: Build the redistributable native handoff fixture
+        type: boolean
+        default: false
     secrets:
       package_key:
-        description: 获授权的下游作业用于解密 ZIP 的单行随机口令
+        description: Single-line passphrase shared with the downstream verifier
         required: false
     outputs:
       artifact_id:
-        description: 已验收的 macOS 测试产物 ID
+        description: Artifact containing the accepted encrypted ZIP
         value: ${{ jobs.package.outputs.artifact_id }}
+      sha256:
+        description: SHA-256 of the accepted plaintext ZIP
+        value: ${{ jobs.package.outputs.sha256 }}
 
 permissions:
   contents: read
@@ -24,54 +31,67 @@ jobs:
     runs-on: macos-latest
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.seal.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: 记录提交并构建测试包
-        run: |
-          git rev-parse HEAD
-          python3 packaging/macos/package.py
-      - name: 加密公开仓库的测试包
-        if: github.event.repository.private != true
-        working-directory: target/package-macos
+      - name: Prepare the handoff key
         env:
           HANDOFF: ${{ inputs.handoff }}
           PACKAGE_KEY: ${{ inputs.handoff && secrets.package_key || '' }}
         run: |
           umask 077
           if [[ "$HANDOFF" == true ]]; then
-            : "${PACKAGE_KEY:?交接公开仓库的 ZIP 需要 package_key}"
+            : "${PACKAGE_KEY:?Handoff requires package_key}"
+            [[ "$PACKAGE_KEY" != *$'\n'* && "$PACKAGE_KEY" != *$'\r'* ]]
             printf '%s\n' "$PACKAGE_KEY" > "$RUNNER_TEMP/package-key"
           else
             openssl rand -hex 32 > "$RUNNER_TEMP/package-key"
           fi
-          for archive in *.zip; do
-            openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/package-key" -in "$archive" -out "$archive.enc"
-            rm "$archive"
-          done
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !inputs.fixture }}
+      - name: Build the signed bundle and seal the verified ZIP
+        id: seal
+        env:
+          FIXTURE: ${{ inputs.fixture }}
+        run: |
+          args=()
+          if [[ "$FIXTURE" == true ]]; then args+=(--fixture); fi
+          python3 packaging/macos/package.py "${args[@]}"
+          cd target/package-macos
+          archives=(*.zip)
+          [[ "${#archives[@]}" == 1 ]]
+          archive="${archives[0]}"
+          shasum -a 256 -c "$archive.sha256"
+          digest=$(shasum -a 256 "$archive" | cut -d' ' -f1)
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/package-key" -in "$archive" -out "$archive.enc"
+          rm "$archive"
       - uses: actions/upload-artifact@v4
         id: upload
         with:
           name: Crossglide-macos-${{ runner.arch }}
-          path: target/package-macos/*
+          path: |
+            target/package-macos/*.zip.enc
+            target/package-macos/*.zip.sha256
+            target/package-macos/*.json
           if-no-files-found: error
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ steps.upload.outputs.artifact-id }}
           merge-multiple: true
           path: target/download-macos
-      - name: 在本作业解密下载的测试包
-        if: github.event.repository.private != true
-        working-directory: target/download-macos
+      - name: Verify the downloaded installation
+        env:
+          FIXTURE: ${{ inputs.fixture }}
+          SHA256: ${{ steps.seal.outputs.sha256 }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
         run: |
-          for encrypted in *.zip.enc; do
-            openssl enc -d -aes-256-cbc -pbkdf2 -pass file:"$RUNNER_TEMP/package-key" -in "$encrypted" -out "${encrypted%.enc}"
-          done
-      - name: 验收下载产物的安装、登录启动、配对和卸载
-        run: |
-          python3 packaging/macos/verify.py target/download-macos
-          echo "已验收提交 \`$(git rev-parse HEAD)\` 的[测试产物](${{ steps.upload.outputs.artifact-url }})。" >> "$GITHUB_STEP_SUMMARY"
-          cat target/download-macos/*.sha256 >> "$GITHUB_STEP_SUMMARY"
+          version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="crossglide-ui"))')
+          args=()
+          if [[ "$FIXTURE" == true ]]; then args+=(--fixture); fi
+          export PACKAGE_KEY="$(cat "$RUNNER_TEMP/package-key")"
+          python3 packaging/macos/handoff.py target/download-macos --sha256 "$SHA256" --version "$version" "${args[@]}"
+          echo "Accepted Mac artifact $ARTIFACT_ID from $GITHUB_SHA on $(uname -m), version $version, ZIP SHA-256 $SHA256." >> "$GITHUB_STEP_SUMMARY"

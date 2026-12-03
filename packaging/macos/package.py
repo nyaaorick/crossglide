@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """在 macOS 上生成保留签名的 Crossglide 测试产物。"""
 
+import argparse
 import hashlib
 import json
 import os
@@ -63,6 +64,9 @@ def notices(resources, packages, target):
                 continue
             print(name, pkg["license"] or pkg["license_file"], pkg["repository"] or "",
                   sep=" | ", file=report)
+            if target.endswith("-apple-darwin") and "MPL-2.0" in (pkg["license"] or ""):
+                source = f"https://static.crates.io/crates/{pkg['name']}/{pkg['name']}-{pkg['version']}.crate"
+                print(f"Corresponding source for {name}: {source}", file=report)
             directory = Path(pkg["manifest_path"]).parent
             files = sorted(p for p in directory.rglob("*") if p.is_file()
                            and p.name.lower().startswith(("license", "licence", "notice",
@@ -87,27 +91,38 @@ def notices(resources, packages, target):
             print(file=report)
 
 
-def package():
+FIXTURE_NOTICE = "The Crossglide handoff fixture links only the macOS system runtime.\n"
+
+
+def package(fixture=False, destination=OUTPUT, fixture_version=None):
     os.chdir(ROOT)
     target = next(line.split()[1] for line in output("rustc", "-vV").splitlines()
                   if line.startswith("host:"))
     if not target.endswith("-apple-darwin"):
         raise SystemExit("请在 macOS 构建机执行")
-    metadata = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1",
-                                 "--filter-platform", target))
-    version = next(p["version"] for p in metadata["packages"] if p["name"] == "crossglide-ui")
-    subprocess.run(["cargo", "build", "--release", "--locked", "--target", target,
-                    "-p", "crossglide-ui"], check=True)
-    binary = Path(metadata["target_directory"]) / target / "release/crossglide"
-    arch = output("lipo", "-archs", binary)
-    # 发布包只能依赖目标系统提供的库。
-    for line in output("otool", "-L", binary).splitlines()[1:]:
-        if not line.strip().startswith(("/System/Library/", "/usr/lib/")):
-            raise SystemExit(f"发现系统外动态依赖：{line}")
-    stem = f"Crossglide-{version}-macos-{arch}"
-    OUTPUT.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=OUTPUT) as stage:
+    destination.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination) as stage:
         stage = Path(stage)
+        if fixture:
+            workspace = json.loads(output("cargo", "metadata", "--locked", "--no-deps",
+                                          "--format-version", "1"))
+            version = fixture_version or next(p["version"] for p in workspace["packages"]
+                                              if p["name"] == "crossglide-ui")
+            binary = stage / "fixture"
+            subprocess.run(["xcrun", "clang", str(Path(__file__).with_name("fixture.c")),
+                            "-o", binary], check=True)
+        else:
+            metadata = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1",
+                                         "--filter-platform", target))
+            version = next(p["version"] for p in metadata["packages"] if p["name"] == "crossglide-ui")
+            subprocess.run(["cargo", "build", "--release", "--locked", "--target", target,
+                            "-p", "crossglide-ui"], check=True)
+            binary = Path(metadata["target_directory"]) / target / "release/crossglide"
+        arch = output("lipo", "-archs", binary)
+        for line in output("otool", "-L", binary).splitlines()[1:]:
+            if not line.strip().startswith(("/System/Library/", "/usr/lib/")):
+                raise SystemExit(f"Unexpected non-system dynamic dependency: {line}")
+        stem = f"Crossglide-{version}-macos-{arch}"
         app = stage / "Crossglide.app"
         contents = app / "Contents"
         (contents / "MacOS").mkdir(parents=True)
@@ -119,7 +134,11 @@ def package():
                                CFBundleName="Crossglide", CFBundlePackageType="APPL",
                                CFBundleShortVersionString=version, CFBundleVersion=version,
                                LSUIElement=True, NSLocalNetworkUsageDescription="连接局域网中的配对设备。"), plist)
-        notices(resources, metadata["packages"], target)
+        if fixture:
+            shutil.copyfile(ROOT / "LICENSE", resources / "LICENSE")
+            (resources / "THIRD-PARTY.txt").write_text(FIXTURE_NOTICE)
+        else:
+            notices(resources, metadata["packages"], target)
         identity = os.environ.get("CROSSGLIDE_SIGN_IDENTITY", "-")
         signing = ["codesign", "--force", "--options", "runtime", "--sign", identity]
         if identity != "-":
@@ -145,12 +164,16 @@ def package():
         checksum.write_text(f"{digest}  {archive.name}\n")
         manifest = stage / (stem + ".json")
         manifest.write_text(json.dumps(dict(version=version, architecture=arch, target=target,
+                                            fixture=fixture, commit=output("git", "rev-parse", "HEAD"),
                                             bundle_id=BUNDLE_ID, file=archive.name,
                                             sha256=digest), indent=2) + "\n")
         for path in (archive, checksum, manifest):
-            path.replace(OUTPUT / path.name)
-    print(OUTPUT / archive.name)
+            path.replace(destination / path.name)
+    print(destination / archive.name)
+    return destination / archive.name
 
 
 if __name__ == "__main__":
-    package()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--fixture", action="store_true")
+    package(parser.parse_args().fixture)
