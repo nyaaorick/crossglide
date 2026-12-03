@@ -715,3 +715,22 @@ mod peer_menu_tests {
         assert_eq!(PeerMenu::selection(&id, &rows), None);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_error_can_show_status_before_the_preview_agent_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(config::FILE), "invalid toml").unwrap();
+        let mut agent = Agent::new(dir.path());
+        agent.start();
+        agent.check();
+
+        let status = agent.status();
+        assert!(!status.started);
+        assert_eq!(view(&agent, status).color, Color::Amber);
+        assert!(agent.preview_start_failed());
+    }
+}

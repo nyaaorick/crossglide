@@ -965,6 +965,11 @@ mod tests {
         assert!(listener.task.await.unwrap().is_err());
         assert!(!listener.status.borrow().started);
 
+        let mut listener = Agent::start(listen(free_port()), &mac, &pc);
+        let status = listener.wait_for("offline listener", |s| s.started).await;
+        assert!(status.peer.is_none());
+        listener.stop().await;
+
         let mut client = Agent::start(connect(port), &pc, &mac);
         let status = client
             .wait_for("offline agent startup", |s| s.started)

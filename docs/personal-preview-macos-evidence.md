@@ -28,3 +28,13 @@ The 0.1.0 baseline ZIP had SHA-256 `331cb02f3437cea0cd9d58c516394e386584d217c201
 | Fail at startup | The signed 0.1.2 fixture at `ad3a41dc8fb91c17e5b3f6d81708bb3d027e462d` held the tray lock for five seconds and exited 73 (PID 9814) before creating its menu bar item or acknowledging startup. Applying it returned an error, restored 0.1.1, and started the restored tray from the same path (PID 10106). Both trays logged a new connection. A subsequent recovery call kept the restored PID. |
 
 The test compares SHA-256 digests of `cert.pem`, `key.pem`, `agent.toml` and `com.crossglide.tray.plist` after each restart. All four matched the paired baseline. The certificate file digest was `63fb8167facb4b5248866cdb58e2ac7d5be977fb9854893e386cf0a8932ceef3`. The enabled login job still pointed directly to `Crossglide.app/Contents/MacOS/crossglide`.
+
+## GPUI adapter and startup readiness (#62)
+
+At adapter revision `c44c4c47090833109ebc7fa0d43ecd65a00c0b91`, the arm64 0.1.0 baseline ZIP had SHA-256 `4864123d914bf49e4485aafcb81d242ae48c966c001488b89d0a708e585e67ff`. The first Mac run refused the early apply, upgraded to 0.1.1 and reconnected after the LaunchAgent restarted it. That run stopped during the delayed-start fixture build. On retry, the fixture paired baseline PID 95769 and staged 0.1.1. The helper then printed `Started 0.1.1` where the fixture expected a busy refusal. Lock ownership at that call is unknown. [Issue #62](https://github.com/nyaaorick/crossglide/issues/62)
+
+On Linux, the tray test exercises a settings error before the agent starts. The tray can show its setup status and reports preview startup failure. The link test occupies a UDP port to force a listener bind failure, then checks healthy listen and reconnect loops with the peer offline. The failed bind leaves `Status::started` clear. Both healthy loops set it while the peer is absent. The Mac menu callback at `737525aa24cd` checks this flag before creating the launch-specific readiness file.
+
+The busy-apply tests use a child process and an exclusive file lock with controlled Mac process listings and helper responses. The installed fixture now checks the original PID, executable mapping and exclusive lock immediately before apply. After a busy refusal it checks the same tray, installed version, bundle inode, prepared journal and staged bundle inode.
+
+New logged-in Mac installation, offline upgrade, delayed-start rollback, login, settings preservation and paired reconnection were skipped on Linux.
