@@ -1,7 +1,12 @@
-# Read a distribution decision from reviewed main while the MSI is still on the runner.
+# Read a distribution decision from reviewed main while the installer is still on the runner.
 # The caller exports the returned JSON only to the gate process.
 set -eu
-record="packaging/release/windows/approvals/${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}.json"
+platform=${2:-windows}
+case "$platform" in
+    windows|macos) ;;
+    *) echo "Unknown approval platform" >&2; exit 1 ;;
+esac
+record="packaging/release/$platform/approvals/${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}.json"
 deadline=$((SECONDS + ${1:-0}))
 echo "Reading distribution decision from main at $record" >&2
 while :; do
