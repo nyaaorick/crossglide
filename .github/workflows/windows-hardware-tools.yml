@@ -31,7 +31,7 @@ jobs:
           mkdir -p target/hardware-tools
           cp target/"$target"/release/{crossglide-agent,crossglide-airplay}.exe target/hardware-tools/
           target/hardware-tools/crossglide-agent.exe --config-dir "$RUNNER_TEMP/pair" fingerprint
-          if target/hardware-tools/crossglide-airplay.exe >target/usage.txt 2>&1; then exit 1; fi
+          target/hardware-tools/crossglide-airplay.exe >target/usage.txt
           grep -F 'start|discover' target/usage.txt
           python - <<'PY'
           from pathlib import Path
