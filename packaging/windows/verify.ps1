@@ -25,29 +25,9 @@ function CheckSignature($file) {
         throw "签名验证失败：$file"
     }
 }
-function Read-MsiValue($database, $query) {
-    $view = $database.OpenView($query)
-    try {
-        $view.Execute()
-        $record = $view.Fetch()
-        if (!$record) { throw "Missing MSI record for $query" }
-        $record.StringData(1)
-    } finally {
-        $view.Close()
-    }
-}
 function CheckProductIdentity {
-    $db = $installer.OpenDatabase($msi, 0)
-    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
-    $properties = @{
-        msi_name = Read-MsiValue $db "SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductName'"
-        msi_version = Read-MsiValue $db "SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductVersion'"
-        tray_file_version = Read-MsiValue $db "SELECT ``Version`` FROM ``File`` WHERE ``File`` = 'TrayExe'"
-        exe_name = $info.ProductName
-        exe_version = $info.ProductVersion
-        exe_numeric_version = ($info.ProductMajorPart, $info.ProductMinorPart, $info.ProductBuildPart, $info.ProductPrivatePart) -join '.'
-    }
-    $properties | ConvertTo-Json | python -B packaging/windows/verify_identity.py ($manifestFiles[0].FullName) $msi $exe
+    & "$PSScriptRoot/read-product.ps1" -Exe $exe -Msi $msi |
+        python -B packaging/windows/verify_identity.py ($manifestFiles[0].FullName) $msi $exe
     if ($LASTEXITCODE) { throw 'Windows release product identity verification failed' }
 }
 function Invoke-Msi($operation, $file) {

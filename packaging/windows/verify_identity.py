@@ -20,18 +20,25 @@ def verify(manifest, properties, *, commit, version, exe, msi):
         "sha256": hashlib.sha256(msi.read_bytes()).hexdigest(),
         "exe_sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
     }
-    expected_properties = {
-        "msi_name": "Crossglide",
-        "msi_version": version,
-        "tray_file_version": version + ".0",
-        "exe_name": "Crossglide",
-        "exe_version": version,
-        "exe_numeric_version": version + ".0",
-    }
-    for actual, expected in ((manifest, expected_manifest), (properties, expected_properties)):
-        for key, value in expected.items():
-            if actual.get(key) != value:
-                raise ValueError(f"{key}: expected {value!r}, found {actual.get(key)!r}")
+    check_fields(manifest, expected_manifest)
+    verify_msi_properties(properties, version)
+    verify_exe_properties(properties, version)
+
+
+def check_fields(actual, expected):
+    for key, value in expected.items():
+        if actual.get(key) != value:
+            raise ValueError(f"{key}: expected {value!r}, found {actual.get(key)!r}")
+
+
+def verify_exe_properties(properties, version):
+    check_fields(properties, {"exe_name": "Crossglide", "exe_version": version,
+                              "exe_numeric_version": version + ".0"})
+
+
+def verify_msi_properties(properties, version):
+    check_fields(properties, {"msi_name": "Crossglide", "msi_version": version,
+                              "tray_file_version": version + ".0"})
 
 
 if __name__ == "__main__":

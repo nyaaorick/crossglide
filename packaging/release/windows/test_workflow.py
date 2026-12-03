@@ -106,6 +106,58 @@ class WindowsWorkflow(unittest.TestCase):
         self.assertIn("inputs.distribution == 'candidate'", jobs["prerelease"]["if"])
 
 
+class SignPathWorkflow(unittest.TestCase):
+    def setUp(self):
+        self.workflow = yaml(gate.ROOT / ".github/workflows/signpath-windows.yml")
+        self.build = self.workflow["jobs"]["build"]
+        self.sign = self.workflow["jobs"]["sign"]
+
+    def test_only_protected_dispatch_can_reach_submitter(self):
+        self.assertEqual(set(self.workflow["true"]), {"workflow_dispatch"})
+        self.assertEqual(set(self.workflow["true"]["workflow_dispatch"]["inputs"]), {"commit"})
+        for condition in ("github.event_name == 'workflow_dispatch'",
+                          "github.repository == 'nyaaorick/crossglide'",
+                          "github.ref == 'refs/heads/main'", "github.ref_protected",
+                          "github.sha == inputs.commit", "vars.SIGNPATH_RELEASE_COMMIT == github.sha"):
+            self.assertIn(condition, self.build["if"].split(" && "))
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+        self.assertNotIn("environment", self.build)
+        self.assertNotIn("secrets.", json.dumps(self.build))
+        self.assertEqual(self.sign["needs"], "build")
+        self.assertEqual(self.sign["environment"], "signpath-release")
+        self.assertEqual(self.sign["permissions"], {"contents": "read", "actions": "read"})
+        for job in (self.build, self.sign):
+            checkout = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+            self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+
+    def test_requests_use_checked_ids_and_wait_before_consuming_outputs(self):
+        sequence = []
+        for step in self.sign["steps"]:
+            action = step.get("uses", "").split("@")[0]
+            run = step.get("run", "")
+            if action == "signpath/github-action-submit-signing-request":
+                options = step["with"]
+                sequence.append(step["id"])
+                self.assertTrue(options["wait-for-completion"] is True)
+                self.assertEqual(options["api-token"], "${{ secrets.SIGNPATH_API_TOKEN }}")
+                ref = ("needs.build.outputs.artifact_id" if step["id"] == "exe"
+                       else "steps.msi_input.outputs.artifact-id")
+                self.assertEqual(options["github-artifact-id"], "${{ " + ref + " }}")
+                self.assertNotIn("continue-on-error", step)
+            else:
+                self.assertNotIn("secrets.SIGNPATH_API_TOKEN", json.dumps(step))
+                if action == "actions/download-artifact":
+                    self.assertEqual(step["with"]["artifact-ids"], "${{ needs.build.outputs.artifact_id }}")
+                    sequence.append("download-exe")
+                elif action == "actions/upload-artifact":
+                    self.assertEqual(step["with"]["path"], "target/signpath/package/Crossglide.msi")
+                    sequence.append("upload-msi")
+                elif "packaging/release/windows/signing.py" in run:
+                    sequence.append(run.split()[-1])
+        self.assertEqual(sequence, ["download-exe", "prepare-exe", "exe", "accept-exe",
+                                    "upload-msi", "prepare-msi", "msi", "accept-msi"])
+
+
 class ApprovalSource(unittest.TestCase):
     def test_only_current_main_can_supply_the_decision(self):
         with tempfile.TemporaryDirectory() as temp:

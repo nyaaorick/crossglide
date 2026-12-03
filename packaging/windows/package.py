@@ -76,27 +76,36 @@ def write_notices(stage):
     return licenses
 
 
+def build_tray(target_directory):
+    subprocess.run(["cargo", "build", "--release", "--locked", "--target", TARGET,
+                    "-p", "crossglide-ui"], check=True)
+    return target_directory / TARGET / "release" / "crossglide.exe"
+
+
+def build_msi(stage, msi, version):
+    subprocess.run(["wix", "build", "-arch", "x64", "-d", f"Version={version}",
+                    "-d", f"Stage={stage}", "-intermediateFolder", stage / "obj",
+                    "-o", msi, SOURCE], check=True)
+
+
 def package():
     os.chdir(ROOT)
     thumbprint = os.environ["CROSSGLIDE_SIGN_THUMBPRINT"]
     timestamp = os.environ.get("CROSSGLIDE_TIMESTAMP_URL")
     commit = source_commit(ROOT)
     version, target_directory = cargo_metadata()
-    subprocess.run(["cargo", "build", "--release", "--locked", "--target", TARGET,
-                    "-p", "crossglide-ui"], check=True)
+    tray = build_tray(target_directory)
     stem = f"Crossglide-{version}-windows-x86_64"
     OUTPUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUTPUT) as directory:
         stage = Path(directory)
         write_notices(stage)
         exe = stage / "crossglide.exe"
-        shutil.copy2(target_directory / TARGET / "release" / exe.name, exe)
+        shutil.copy2(tray, exe)
         sign(exe, thumbprint, timestamp)
         exe_digest = hashlib.sha256(exe.read_bytes()).hexdigest()
         msi = stage / (stem + ".msi")
-        subprocess.run(["wix", "build", "-arch", "x64", "-d", f"Version={version}",
-                        "-d", f"Stage={stage}", "-intermediateFolder", stage / "obj",
-                        "-o", msi, SOURCE], check=True)
+        build_msi(stage, msi, version)
         sign(msi, thumbprint, timestamp)
         digest = hashlib.sha256(msi.read_bytes()).hexdigest()
         checksum = stage / (msi.name + ".sha256")
