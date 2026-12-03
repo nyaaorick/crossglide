@@ -79,7 +79,7 @@ Settings live in `agent.toml` in `~/Library/Application Support/crossglide` on t
 
 ## AirPlay screen mirroring
 
-Install UxPlay 1.73.6 on the receiving computer. Run `cargo run --locked -p crossglide-airplay -- start` there, or choose **Start AirPlay receiver** in the Mac menu. On the sending Mac, choose **Control Center → Screen Mirroring → Crossglide** and enter the code shown on the receiver. UxPlay opens the mirror window. See the [Windows setup, receiver commands and verification record](docs/airplay.md).
+AirPlay reception starts off. Install UxPlay 1.73.6 on the receiver, then choose **Start AirPlay receiver** in the Windows tray or Mac menu. For fullscreen on Windows, check **Fullscreen mirroring** before starting. On the sending Mac choose **Control Center → Screen Mirroring → Crossglide** and enter the code from the receiver’s tray menu. Choose **Stop AirPlay receiver** to end reception. The Linux checks cover receiver lifecycle and authorization challenges. Native Mac-to-Windows playback and fullscreen viewing are pending. [Windows installation and verification steps](docs/airplay.md).
 
 ## Repository
 
