@@ -4,7 +4,6 @@ import base64
 import os
 from pathlib import Path
 import plistlib
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -63,15 +62,29 @@ class BootstrapTests(unittest.TestCase):
                 tx.validate_candidate(stage, "1.0.1")
 
     def test_installed_helper_imports_in_isolated_python(self):
-        helper = self.support / "Crossglide Updates"
-        helper.mkdir(parents=True)
-        for script in (HERE / "sparkle_update.py", HERE / "sparkle_feed.py", PREVIEW / "macos/preview.py",
-                       PREVIEW / "macos/build.py", PREVIEW / "trust/preview_source.py"):
-            shutil.copy(script, helper)
-        result = subprocess.run([sys.executable, "-I", helper / "sparkle_update.py", "--help"],
+        resources = self.app / "Contents/Resources"
+        resources.mkdir()
+        package.bundle_updater(resources)
+        helper = resources / "updater"
+        result = subprocess.run([sys.executable, "-I", "-B", helper / "sparkle_update.py", "--help"],
                                 cwd=self.home, check=True, capture_output=True, text=True)
         for command in ("prepare", "apply-from-tray", "apply-on-exit", "recover"):
             self.assertIn(command, result.stdout)
+
+    def test_bundled_helper_keeps_each_transaction_in_its_channel(self):
+        for channel, settings, state_name in (
+                ("test", self.fixture, "Crossglide Test Updates"),
+                ("stable", self.stable, "Crossglide Updates")):
+            self.seal_settings(self.app, settings)
+            with (self.subTest(channel=channel),
+                  patch.dict(os.environ, HOME=str(self.home)),
+                  patch.object(sparkle_update, "HERE", self.app / "Contents/Resources/updater"),
+                  patch("platform.system", return_value="Darwin"), patch.object(sparkle_update, "Update") as tx):
+                sparkle_update.main(["--app", str(self.app), "prepare"])
+                state = self.support / state_name
+                tx.assert_called_once_with(self.app, state, fixture=(channel == "test"))
+                self.assertTrue((state / "mac-update.lock").exists())
+                tx.return_value.check.assert_called_once()
 
 
 if __name__ == "__main__":

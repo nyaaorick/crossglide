@@ -39,7 +39,7 @@ class ReleaseCaller(unittest.TestCase):
                         GITHUB_REPOSITORY="nyaaorick/crossglide", GITHUB_RUN_ID="314",
                         GITHUB_RUN_ATTEMPT="1", GITHUB_STEP_SUMMARY=str(self.work / "summary"),
                         GITHUB_OUTPUT=str(self.work / "outputs"), GITHUB_REF="refs/heads/main",
-                        MAC_ID="271", WINDOWS_ID="272", MAC_ARCH="arm64", FAULT="none",
+                        RUNNER_TEMP=str(self.work), MAC_ID="271", WINDOWS_ID="272", MAC_ARCH="arm64", FAULT="none",
                         DISTRIBUTION="fixture", MODE="fixture", PUBLISH="false")
         # The host-neutral ZIP exercises recovery. Native signatures and launch run on macOS.
         mac = self.work / "store" / self.env["MAC_ID"]
@@ -137,6 +137,9 @@ class ReleaseCaller(unittest.TestCase):
                     "arm64", self.commit, fixture=True)
         assemble = next(s for s in self.receive if "assets.py assemble" in s.get("run", ""))
         self.shell(assemble)
+        self.env["APPCAST_SHA256"], = [line.split("=", 1)[1] for line in
+                                      (self.work / "outputs").read_text().splitlines()
+                                      if line.startswith("appcast_sha256=")]
         upload = next(s for s in self.receive if s.get("id") == "stage")
         stored = self.work / "store/273"
         shutil.copytree(self.work / upload["with"]["path"], stored)
@@ -153,12 +156,8 @@ class ReleaseCaller(unittest.TestCase):
         self.assertEqual([item["target"] for item in record["assets"]],
                          ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"])
         # Consume the same Mac bytes that survived the encrypted handoff and download.
-        sign_feed = next(s for s in steps if "release/sparkle.py" in s.get("run", ""))
-        self.assertEqual(sign_feed["if"], "inputs.distribution == 'fixture'")
-        self.env["RUNNER_TEMP"] = str(self.work)
-        self.shell(sign_feed)
-        public = subprocess.check_output(["openssl", "pkey", "-pubout", "-outform", "DER",
-                                          "-in", self.work / "sparkle-fixture.pem"])
+        public = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER",
+                                          "-in", self.env["GITHUB_STEP_SUMMARY"]])
         key = base64.b64encode(public[-32:]).decode()
         appcast = self.stage / "appcast.xml"
         candidate = sparkle_feed.select(appcast.as_uri(), key, "0.0.0", "arm64", fixture=True)
@@ -166,7 +165,25 @@ class ReleaseCaller(unittest.TestCase):
         local_zip = self.work / "verified.zip"
         sparkle_feed.download(candidate, key, local_zip, fixture=True)
         self.assertEqual(hashlib.sha256(local_zip.read_bytes()).hexdigest(), self.env["MAC_SHA256"])
-        appcast.unlink()
+        # Run the same gate used on the downloaded draft before it can become Latest.
+        publish = self.jobs["publish"]["steps"][-1]["run"].splitlines()
+        draft_verify = next(line for line in publish if "assets.py verify" in line)
+        self.assertLess(publish.index(draft_verify), next(i for i, line in enumerate(publish)
+                        if "gh release edit" in line and "--draft=false --latest" in line))
+        draft = self.work / "target/release-download"
+        shutil.copytree(stored, draft)
+        self.shell({"run": draft_verify})
+        self.assertEqual({p.name for p in draft.iterdir()}, {
+            "updater-assets.json", "appcast.xml", *(asset["file"] for asset in record["assets"])})
+        for metadata in ("appcast.xml", "updater-assets.json"):
+            path = draft / metadata
+            original = path.read_bytes()
+            with self.subTest(metadata=metadata):
+                path.unlink()
+                self.assertIn("Unexpected release file set", self.shell({"run": draft_verify}, False).stderr)
+                path.write_bytes(b"{}" if metadata.endswith("json") else b"substituted signed feed")
+                self.assertNotEqual(self.shell({"run": draft_verify}, False).returncode, 0)
+            path.write_bytes(original)
         msi = self.stage / record["assets"][1]["file"]
         msi.write_bytes(b"replacement")
         self.assertNotEqual(self.shell(verify, False).returncode, 0)

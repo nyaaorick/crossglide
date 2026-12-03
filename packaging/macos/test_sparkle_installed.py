@@ -18,6 +18,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -121,6 +122,7 @@ def build_test_zip(root, version, trust, source=None):
         plist.write_bytes(plistlib.dumps({**info, **trust}))
         archive = root / f"Crossglide-{version}-macos-{arch}.zip"
         if source:
+            package.bundle_updater(app / "Contents/Resources")
             run("codesign", "--force", "--sign", "-", app)
             run("ditto", "-c", "-k", "--keepParent", app, archive)
         else:
@@ -167,6 +169,9 @@ def exercise(root, native=None):
             own, remote = mac.first_launch(), peer.first_launch()
             mac.pair(remote, "listen", port)
             peer.pair(own, "connect", port)
+            # Keep the fault and recovery cases under direct transaction control.
+            for installation in (mac, peer):
+                (installation.config / "automatic-updates-disabled").touch()
             peer.start()
         else:
             app.parent.mkdir(parents=True)
@@ -303,18 +308,33 @@ def exercise(root, native=None):
         assert_running(old, offset + len(trial) - len(restored))
         assert transaction().current() == old
 
-        assert transaction().check() == 10
         offset = len(log.read_text())
-        tray_pid, = preview.holders(exe) & preview.holders(preview.tray_lock())
+        if native:
+            stop()
+            (config / "automatic-updates-disabled").unlink()
+            preview.start(app)
+            # The real tray now checks the feed, grants idle exit, and restarts.
+            # Reap the original tray so its helper can observe that PID's exit.
+            deadline = time.monotonic() + 180
+            while ((state / "installed-version").read_text().strip() != new
+                   or (state / "mac-transaction.json").exists()):
+                for child in children:
+                    child.poll()
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"Automatic installed update timed out: {log.read_text()[offset:]}")
+                time.sleep(0.2)
+        else:
+            assert transaction().check() == 10
+            tray_pid, = preview.holders(exe) & preview.holders(preview.tray_lock())
 
-        class ExitingTray:
-            def readline(self):
-                assert reply.getvalue() == "ready\n"
-                stop()
-                return "apply\n"
+            class ExitingTray:
+                def readline(self):
+                    assert reply.getvalue() == "ready\n"
+                    stop()
+                    return "apply\n"
 
-        with (patch("sys.stdin", ExitingTray()), patch("sys.stdout", io.StringIO()) as reply):
-            transaction().apply_from_tray(tray_pid)
+            with (patch("sys.stdin", ExitingTray()), patch("sys.stdout", io.StringIO()) as reply):
+                transaction().apply_from_tray(tray_pid)
         assert_running(new, offset)
         assert transaction().current() == new and transaction().check() == 0
         publish(root, feed, key, old, baseline)

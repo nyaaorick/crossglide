@@ -54,35 +54,57 @@ def check_file(path, expected):
             raise ValueError(f"Release digest mismatch for {path.name}")
 
 
-def verify(directory, record):
-    metadata = directory / "updater-assets.json"
-    expected = {metadata.name, *(asset["file"] for asset in record["assets"])}
+def manifest_bytes(record):
+    return (json.dumps(record, indent=2) + "\n").encode()
+
+
+def verify_handoffs(directory, record, *, assembled=False):
+    expected = {"updater-assets.json", *(asset["file"] for asset in record["assets"])}
+    if assembled:
+        expected.add("appcast.xml")
     if {p.name for p in directory.iterdir()} != expected:
         raise ValueError("Unexpected release file set")
+    metadata = directory / "updater-assets.json"
     if metadata.is_symlink() or json.loads(metadata.read_bytes()) != record:
         raise ValueError("Updater asset manifest differs from the verified handoffs")
     for asset in record["assets"]:
         check_file(directory / asset["file"], asset["sha256"])
 
 
-def assemble(directory, record):
+def verify(directory, record, appcast_sha256):
+    verify_handoffs(directory, record, assembled=True)
+    if (directory / "updater-assets.json").read_bytes() != manifest_bytes(record):
+        raise ValueError("Updater asset manifest differs from the assembled bytes")
+    check_file(directory / "appcast.xml", appcast_sha256)
+
+
+def assemble(directory, record, key):
+    from sparkle import generate
+
     directory.mkdir(parents=True, exist_ok=False)
     for asset in record["assets"]:
         path = Path("target") / ("download-" + asset["platform"]) / asset["file"]
         check_file(path, asset["sha256"])
         shutil.copyfile(path, directory / path.name)
-    (directory / "updater-assets.json").write_text(json.dumps(record, indent=2) + "\n")
-    verify(directory, record)
+    (directory / "updater-assets.json").write_bytes(manifest_bytes(record))
+    appcast = directory / "appcast.xml"
+    generate(directory, key, appcast, fixture=record["distribution"] == "fixture")
+    digest = hashlib.sha256(appcast.read_bytes()).hexdigest()
+    verify(directory, record, digest)
+    return digest
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("version", "assemble", "verify"))
     parser.add_argument("directory", type=Path, nargs="?", default=Path("target/release-assets"))
+    parser.add_argument("--key", type=Path, help="Ed25519 feed signing key for assembly")
     args = parser.parse_args()
     if args.command == "version":
         print(source()[0])
     elif args.command == "assemble":
-        assemble(args.directory, manifest())
+        if args.key is None:
+            parser.error("assemble requires --key")
+        print(assemble(args.directory, manifest(), args.key))
     else:
-        verify(args.directory, manifest())
+        verify(args.directory, manifest(), require(os.environ["APPCAST_SHA256"], r"[0-9a-f]{64}", "signed feed digest"))

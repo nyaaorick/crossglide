@@ -35,6 +35,12 @@ on:
         type: boolean
         default: false
     secrets:
+      MACOS_SPARKLE_PRIVATE_KEY:
+        description: Ed25519 PEM matching the approved stable bundle
+        required: false
+      WINDOWS_SIGNED_MSI_URL:
+        description: HTTPS download of the approved SignPath result
+        required: false
       MACOS_PACKAGE_KEY:
         description: Caller-held single-line ZIP handoff passphrase
         required: false
@@ -109,6 +115,9 @@ jobs:
     uses: ./.github/workflows/package-windows.yml
     with:
       distribution: ${{ inputs.distribution }}
+      stable: ${{ inputs.distribution == 'candidate' }}
+    secrets:
+      signed_msi_url: ${{ inputs.distribution == 'candidate' && secrets.WINDOWS_SIGNED_MSI_URL || '' }}
 
   receive:
     needs: [source, mac, windows]
@@ -123,6 +132,7 @@ jobs:
     outputs:
       artifact_id: ${{ steps.stage.outputs.artifact-id }}
       mac_arch: ${{ steps.request.outputs.mac_arch }}
+      appcast_sha256: ${{ steps.assemble.outputs.appcast_sha256 }}
       mac_approval: ${{ steps.review.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v6
@@ -183,10 +193,26 @@ jobs:
           artifact_id: ${{ needs.windows.outputs.artifact_id }}
           sha256: ${{ needs.windows.outputs.sha256 }}
           manifest_sha256: ${{ needs.windows.outputs.manifest_sha256 }}
-      - name: Map the verified bytes to updater targets
+      - name: Use OpenSSL 3 for Ed25519 signatures
+        run: echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      - name: Sign the feed and assemble the verified release
+        id: assemble
         env:
           MAC_ARCH: ${{ steps.request.outputs.mac_arch }}
-        run: python3 packaging/release/assets.py assemble
+          SIGNING_PEM: ${{ inputs.distribution == 'candidate' && secrets.MACOS_SPARKLE_PRIVATE_KEY || '' }}
+        run: |
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/sparkle.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          if [[ "$DISTRIBUTION" == fixture ]]; then
+            openssl genpkey -algorithm Ed25519 -out "$key"
+          else
+            [[ -n "$SIGNING_PEM" ]]
+            printf '%s\n' "$SIGNING_PEM" > "$key"
+          fi
+          openssl pkey -in "$key" -pubout >> "$GITHUB_STEP_SUMMARY"
+          digest=$(python3 -B packaging/release/assets.py assemble --key "$key")
+          echo "appcast_sha256=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         id: stage
         with:
@@ -198,6 +224,7 @@ jobs:
     needs: [mac, windows, receive]
     runs-on: ubuntu-latest
     env:
+      APPCAST_SHA256: ${{ needs.receive.outputs.appcast_sha256 }}
       MAC_ARCH: ${{ needs.receive.outputs.mac_arch }}
       MAC_ID: ${{ needs.mac.outputs.artifact_id }}
       MAC_SHA256: ${{ needs.mac.outputs.sha256 }}
@@ -217,13 +244,6 @@ jobs:
           merge-multiple: true
           path: target/release-assets
       - run: python3 packaging/release/assets.py verify
-      - name: Sign the downloaded fixture ZIP for a local Sparkle feed
-        if: inputs.distribution == 'fixture'
-        run: |
-          umask 077
-          key="$RUNNER_TEMP/sparkle-fixture.pem"
-          openssl genpkey -algorithm Ed25519 -out "$key"
-          python3 -B packaging/release/sparkle.py target/release-assets --fixture --key "$key" --output target/release-assets/appcast.xml
 
   publish:
     needs: [source, mac, windows, receive, download]
@@ -232,6 +252,7 @@ jobs:
     permissions:
       contents: write
     env:
+      APPCAST_SHA256: ${{ needs.receive.outputs.appcast_sha256 }}
       MAC_ARCH: ${{ needs.receive.outputs.mac_arch }}
       MAC_ID: ${{ needs.mac.outputs.artifact_id }}
       MAC_SHA256: ${{ needs.mac.outputs.sha256 }}
@@ -265,13 +286,13 @@ jobs:
           [[ "$GITHUB_REF" == "refs/tags/v$VERSION" ]]
           git fetch --no-tags origin "$GITHUB_REF"
           [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$GITHUB_SHA" ]]
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease \
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
             --title "Crossglide $VERSION installers" \
-            --notes "The Mac app is signed with Developer ID and notarized. The Windows preview uses a runner-local test certificate. [Code signing policy](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/code-signing.md)." \
+            --notes "The Mac app is signed with Developer ID and notarized. The Windows installer uses the approved release publisher. [Code signing policy](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/code-signing.md)." \
             target/release-assets/*
           gh release download "$GITHUB_REF_NAME" --dir target/release-download
           python3 packaging/release/assets.py verify target/release-download
           git fetch --no-tags origin "$GITHUB_REF"
           [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$GITHUB_SHA" ]]
-          gh release edit "$GITHUB_REF_NAME" --draft=false
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
           echo "Published verified installers for $GITHUB_SHA: https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME" >> "$GITHUB_STEP_SUMMARY"

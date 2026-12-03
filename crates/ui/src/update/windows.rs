@@ -17,9 +17,71 @@ $p = @{ Operation=$env:CG_OPERATION; InstalledVersion=$env:CG_VERSION }
 if ($env:CG_MANIFEST) { $p.Manifest = $env:CG_MANIFEST }
 if ($env:CG_ORIGINAL) { $p.InstalledMsi = $env:CG_ORIGINAL }
 if ($env:CG_TEST_PIN) { $p.TestThumbprint = $env:CG_TEST_PIN } else { $p.Publisher = $env:CG_PUBLISHER }
-& ([ScriptBlock]::Create([Console]::In.ReadToEnd())) @p
+if ($env:CG_OPERATION -eq 'CommitFromTray') {
+    $source = [Text.StringBuilder]::new()
+    while (($line = [Console]::In.ReadLine()) -cne '# end of embedded transaction') {
+        if ($null -eq $line) { throw 'Incomplete embedded transaction' }
+        [void]$source.AppendLine($line)
+    }
+    $scriptText = $source.ToString()
+} else {
+    $scriptText = [Console]::In.ReadToEnd()
+}
+& ([ScriptBlock]::Create($scriptText)) @p
 exit $LASTEXITCODE
 "#;
+
+#[cfg(windows)]
+pub(super) fn configured() -> bool {
+    // The signing workflow selects the stable channel. A preview builder may
+    // inherit a publisher environment variable from the user's terminal.
+    cfg!(any(feature = "stable-msi", feature = "msi-update-fixture"))
+}
+
+#[cfg(windows)]
+pub(super) fn installed() -> bool {
+    let Some(local) = dirs::data_local_dir() else {
+        return false;
+    };
+    let Ok(exe) = std::env::current_exe().and_then(fs::canonicalize) else {
+        return false;
+    };
+    fs::canonicalize(local.join("Crossglide/crossglide.exe"))
+        .is_ok_and(|installed| installed == exe)
+}
+
+#[cfg(windows)]
+pub(super) fn prepare_latest() -> Result<bool> {
+    #[cfg(feature = "msi-update-fixture")]
+    {
+        let fixtures = dirs::data_local_dir()
+            .context("cannot find LocalAppData")?
+            .join("CrossglideUpdateTest/fixture");
+        prepare(
+            fixtures.join("updater-assets.json").as_os_str(),
+            Some(fixtures.join("installed.msi").as_os_str()),
+        )
+    }
+    #[cfg(not(feature = "msi-update-fixture"))]
+    prepare(
+        OsStr::new(
+            "https://github.com/nyaaorick/crossglide/releases/latest/download/updater-assets.json",
+        ),
+        None,
+    )
+}
+
+#[cfg(windows)]
+pub(super) fn start_apply() -> Result<Child> {
+    let mut helper = command("CommitFromTray")?
+        .env(super::BACKGROUND_RESTART, "1")
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let input = helper.stdin.as_mut().context("missing helper input")?;
+    input.write_all(TRANSACTION)?;
+    input.write_all(b"\n# end of embedded transaction\n")?;
+    Ok(helper)
+}
 
 fn command(operation: &str) -> Result<Command> {
     let local = dirs::data_local_dir().context("cannot find LocalAppData")?;

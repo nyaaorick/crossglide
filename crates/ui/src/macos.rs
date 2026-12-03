@@ -271,6 +271,7 @@ struct MacTray {
     agent: Agent,
     tray: Tray,
     airplay: airplay::Control,
+    updates: update::Coordinator,
     events: mpsc::UnboundedSender<Event>,
     dir: PathBuf,
     ready_file: Option<PathBuf>,
@@ -310,6 +311,12 @@ impl MacTray {
     }
 
     fn refresh(&mut self, cx: &mut App) {
+        if self.updates.exit_requested() {
+            tracing::info!("quitting to apply the staged update");
+            cx.quit();
+            return;
+        }
+        self.tray.show_updates(&self.updates);
         self.agent.check();
         let (connection, panel) = self.snapshot();
         self.tray.show(connection);
@@ -370,6 +377,7 @@ impl MacTray {
         } else if menu.id == *self.tray.quit.id() {
             cx.quit();
         } else {
+            self.tray.update_action(&menu, &self.updates);
             self.tray.action(&menu, &mut self.agent, &self.dir);
             self.refresh(cx);
         }
@@ -407,11 +415,14 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
         });
 
         agent.start();
+        let airplay = airplay::Control::default();
+        let updates = update::start(airplay.activity.clone(), &dir);
         let mut state = MacTray {
             agent,
             tray,
             events: tray_events,
-            airplay: airplay::Control::default(),
+            airplay,
+            updates,
             dir,
             ready_file: std::env::var_os("CROSSGLIDE_PREVIEW_READY").map(PathBuf::from),
             owner: touch::subscribe_owner(),
@@ -421,7 +432,6 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
             panel: None,
         };
         state.refresh(cx);
-        let update_exit = update::start(state.airplay.activity.clone());
         cx.set_global(state);
         cx.on_app_quit(|cx| {
             tracing::info!("quitting");
@@ -452,11 +462,6 @@ pub(super) fn run(mut agent: Agent, dir: PathBuf) {
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(REFRESH).await;
-                if update_exit.try_recv().is_ok() {
-                    tracing::info!("quitting to apply the staged personal preview");
-                    let _ = cx.update(|cx| cx.quit());
-                    break;
-                }
                 if cx.update_global::<MacTray, _>(MacTray::refresh).is_err() {
                     break;
                 }

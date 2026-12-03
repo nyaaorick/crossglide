@@ -41,9 +41,11 @@ class InstalledUpdate(unittest.TestCase):
             archive.write_bytes(b"Local Mac release fixture")
             env.update(WINDOWS_SHA256=hashlib.sha256(msi.read_bytes()).hexdigest(),
                        MAC_SHA256=hashlib.sha256(archive.read_bytes()).hexdigest())
+            key = work / "fixture.pem"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
             release = work / "release"
             subprocess.run([sys.executable, "-B", ROOT / "packaging/release/assets.py",
-                            "assemble", release], check=True, cwd=work, env=env)
+                            "assemble", release, "--key", key], check=True, cwd=work, env=env)
             subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File",
                             HERE / "test-installed-update.ps1", release],
                            check=True, cwd=work, timeout=100)

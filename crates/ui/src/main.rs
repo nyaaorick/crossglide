@@ -422,6 +422,10 @@ struct Tray {
     open_log: MenuItem,
     open_config: MenuItem,
     login: CheckMenuItem,
+    version: MenuItem,
+    automatic_updates: CheckMenuItem,
+    check_now: MenuItem,
+    update_view: Option<(bool, bool, &'static str)>,
     #[cfg(not(target_os = "macos"))]
     driver: MenuItem,
     #[cfg(not(target_os = "macos"))]
@@ -490,6 +494,17 @@ impl Tray {
         menu.append(&login)?;
         menu.append(&driver)?;
         menu.append(&PredefinedMenuItem::separator())?;
+        let version = MenuItem::new(
+            concat!("Crossglide ", env!("CARGO_PKG_VERSION")),
+            false,
+            None,
+        );
+        let automatic_updates = CheckMenuItem::new("Automatic updates", false, false, None);
+        let check_now = MenuItem::new("Check Now", false, None);
+        menu.append(&version)?;
+        menu.append(&automatic_updates)?;
+        menu.append(&check_now)?;
+        menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&quit)?;
         #[cfg(target_os = "macos")]
         let launch_label = autostart::launch_label();
@@ -509,6 +524,10 @@ impl Tray {
             open_log,
             open_config,
             login,
+            version,
+            automatic_updates,
+            check_now,
+            update_view: None,
             #[cfg(not(target_os = "macos"))]
             driver,
             #[cfg(not(target_os = "macos"))]
@@ -523,6 +542,33 @@ impl Tray {
             quit,
             shown: None,
         })
+    }
+
+    fn show_updates(&mut self, updates: &update::Coordinator) {
+        let state = (updates.available(), updates.automatic(), updates.status());
+        if self.update_view == Some(state) {
+            return;
+        }
+        self.update_view = Some(state);
+        self.automatic_updates.set_enabled(state.0);
+        self.automatic_updates.set_checked(state.1);
+        self.check_now.set_enabled(state.0);
+        self.version.set_text(format!(
+            "Crossglide {} · {}",
+            env!("CARGO_PKG_VERSION"),
+            state.2
+        ));
+    }
+
+    fn update_action(&self, menu: &MenuEvent, updates: &update::Coordinator) {
+        if menu.id == *self.check_now.id() {
+            updates.check_now();
+        } else if menu.id == *self.automatic_updates.id()
+            && let Err(error) = updates.set_automatic(self.automatic_updates.is_checked())
+        {
+            error!("cannot save automatic update preference: {error:#}");
+            self.automatic_updates.set_checked(updates.automatic());
+        }
     }
 
     fn show_airplay(&self, receiver: &airplay::Control) {
@@ -593,7 +639,7 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
 
     let mut receiver = airplay::Control::default();
-    let mut update_exit = None;
+    let mut updates: Option<update::Coordinator> = None;
     let mut ready_since = None;
     let event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -676,6 +722,9 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
                     if menu.id == *tray.audio.id() {
                         ready_since = None;
                     }
+                    if let Some(updates) = &updates {
+                        tray.update_action(&menu, updates);
+                    }
                     tray.peers.action(&menu, &mut agent, &dir);
                     tray.action(&menu, &mut agent, &dir);
                 }
@@ -707,15 +756,15 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
             if let Err(error) = tray.peers.show(agent.peer_rows()) {
                 warn!("cannot update the LAN devices menu: {error:#}");
             }
-            if ready_file.is_none()
-                && update_exit
-                    .get_or_insert_with(|| update::start(receiver.activity.clone()))
-                    .try_recv()
-                    .is_ok()
-            {
-                info!("quitting to apply the staged personal preview");
-                agent.stop();
-                *control_flow = ControlFlow::Exit;
+            if ready_file.is_none() {
+                let updates =
+                    updates.get_or_insert_with(|| update::start(receiver.activity.clone(), &dir));
+                tray.show_updates(updates);
+                if updates.exit_requested() {
+                    info!("quitting to apply the staged update");
+                    agent.stop();
+                    *control_flow = ControlFlow::Exit;
+                }
             }
         }
     })
