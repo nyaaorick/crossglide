@@ -472,7 +472,12 @@ if [ ! -e preflight ]; then
     test -f receiver-connected
 fi
 echo ready
-if read -r answer; then echo "$answer" > applied; else touch cancelled; fi
+if read -r answer; then
+    echo "$answer" > response
+    mv response applied
+else
+    touch cancelled
+fi
 "#,
         )
         .unwrap();
