@@ -105,6 +105,7 @@ fn command(operation: &str) -> Result<Command> {
         INVOKE,
     ])
     .stdin(Stdio::piped())
+    .env_remove("PSModulePath") // Windows PowerShell must load its own system modules.
     .env("CG_OPERATION", operation)
     .env("CG_VERSION", env!("CARGO_PKG_VERSION"))
     .env_remove("CG_MANIFEST")

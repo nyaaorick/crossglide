@@ -9,5 +9,6 @@ uploads = jobs.flat_map do |name, job|
     [name, step.dig("with", "path")]
   end
 end
-expected = [["package", '${{ steps.select.outputs.paths }}']]
+review_files = "target/candidate-review/manifest.json\ntarget/candidate-review/receipt.json\n"
+expected = [["package", review_files], ["package", '${{ steps.select.outputs.paths }}']]
 abort "Unexpected artifact upload paths: #{uploads.inspect}" unless uploads == expected

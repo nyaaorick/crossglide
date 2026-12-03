@@ -64,7 +64,7 @@ impl InputMenu {
     }
 }
 
-struct ConnectionPanel(PanelStatus);
+pub(super) struct ConnectionPanel(PanelStatus);
 
 impl ConnectionPanel {
     fn new(status: PanelStatus, window: &Window) -> Self {

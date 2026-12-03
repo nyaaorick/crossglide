@@ -141,7 +141,18 @@ jobs:
         shell: bash
         run: |
           cat "$STAGE"/*.json
-          python packaging/release/windows/gate.py inspect --mode candidate --stage "$STAGE"
+          mkdir -p target/candidate-review
+          python packaging/release/windows/gate.py inspect --mode candidate --stage "$STAGE" | tee target/candidate-review/receipt.json
+          cp "$STAGE"/Crossglide-*-windows-x86_64.json target/candidate-review/manifest.json
+      - name: Share the candidate metadata for the pending decision
+        if: env.MODE == 'candidate'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-candidate-review-${{ github.run_attempt }}
+          path: |
+            target/candidate-review/manifest.json
+            target/candidate-review/receipt.json
+          if-no-files-found: error
       - name: Check the upload paths and distribution decision
         id: select
         env:
