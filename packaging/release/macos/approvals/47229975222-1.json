@@ -1,0 +1,14 @@
+{
+  "repository": "nyaaorick/crossglide",
+  "run_id": "47229975222",
+  "run_attempt": "1",
+  "commit": "3cdb73ca8a1a45c2769168ef60f37c812b0d8506",
+  "version": "0.1.8",
+  "target": "aarch64-apple-darwin",
+  "file": "Crossglide-0.1.8-macos-arm64.zip",
+  "artifact_id": "15784619069",
+  "sha256": "d4910452de75b19cbc0b1589346ddd192c9dc0fab412392619df0c2b76c84fb8",
+  "audit_sha256": "04c796fe2fd7d3c97207e5da4a28149a79e208ff571e83345cba43b8ac5949c7",
+  "decision": "approved",
+  "evidence": "Manual hardware preview only. Inspected the recovered arm64 ZIP from the tagged build. Its six files contain the application, code signature, metadata and notices. The project license matches the checkout, and audit_macos verified the 481-package locked graph, license declarations and corresponding-source references. The notices include Opus, BoringSSL, option-ext and Rust library copyright. No receiver binary is bundled."
+}
