@@ -45,6 +45,7 @@ static OWNER: LazyLock<watch::Sender<InputOwner>> =
 #[derive(PartialEq, Eq)]
 enum Activity {
     Idle,
+    #[cfg(any(target_os = "macos", windows, test))]
     Handoff,
     Exiting,
 }
@@ -52,8 +53,10 @@ enum Activity {
 static ACTIVITY: Mutex<Activity> = Mutex::new(Activity::Idle);
 
 // Held from handoff admission through local input release, including a pending TouchEnter.
+#[cfg(any(target_os = "macos", windows, test))]
 struct HandoffPermit<'a>(&'a Mutex<Activity>);
 
+#[cfg(any(target_os = "macos", windows, test))]
 impl<'a> HandoffPermit<'a> {
     fn acquire(activity: &'a Mutex<Activity>) -> Option<Self> {
         let mut state = activity.lock().unwrap();
@@ -65,6 +68,7 @@ impl<'a> HandoffPermit<'a> {
     }
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
 impl Drop for HandoffPermit<'_> {
     fn drop(&mut self) {
         *self.0.lock().unwrap() = Activity::Idle;
