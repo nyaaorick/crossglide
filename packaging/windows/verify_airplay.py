@@ -39,7 +39,7 @@ def exercise(tray, fixture, log):
         try:
             if (("-fs" in args) != fullscreen or "-pw" not in args
                     or args[args.index("-vs") + 1] != "d3d11videosink"
-                    or args[args.index("-as") + 1] != "0"):
+                    or args[args.index("-as") + 1] != "0" or "-nofreeze" not in args):
                 raise RuntimeError(f"Unexpected receiver launch options: {args!r}")
 
             def wait_state(state):
@@ -60,15 +60,24 @@ def exercise(tray, fixture, log):
                 wait_until(logged, state)
 
             wait_state("Ready")
-            for _ in range(2):
-                with socket.create_connection(("127.0.0.1", int(port)), timeout=3):
-                    wait_state("Connected")
-                wait_state("Disconnected")
-            action = "Quit Crossglide" if fullscreen else "Stop AirPlay receiver"
-            click_item(tray.pid, action)
-            if win32event.WaitForSingleObject(backend, 10000) != win32event.WAIT_OBJECT_0:
-                raise RuntimeError(f"Receiver still running after {action}")
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=3):
+                wait_state("Connected")
+            wait_state("Disconnected")
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=3) as reconnected:
+                wait_state("Connected")
+                if fullscreen:
+                    click_item(tray.pid, "Quit Crossglide")
+                else:
+                    click_item(tray.pid, "Stop AirPlay receiver (connected)")
+                if win32event.WaitForSingleObject(backend, 10000) != win32event.WAIT_OBJECT_0:
+                    raise RuntimeError("Active receiver survived tray shutdown or stop")
+                try:
+                    if reconnected.recv(1):
+                        raise RuntimeError("Unexpected data from the stopped receiver")
+                except ConnectionResetError:
+                    pass
             with socket.socket() as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 probe.bind(("127.0.0.1", int(port)))
             record.unlink()
             if fullscreen:
