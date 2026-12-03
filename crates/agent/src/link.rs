@@ -37,8 +37,8 @@ pub enum Mode {
 pub struct Settings {
     pub mode: Mode,
     pub identity: Identity,
-    /// Fingerprint of the one certificate the peer may use.
-    pub peer: Fingerprint,
+    /// Fingerprint of the one certificate the peer may use. An unpaired agent only discovers.
+    pub peer: Option<Fingerprint>,
     /// Audio on or off, and what to send when this side sends (the PC).
     pub audio: Option<Source>,
     /// The Mac's `[touch]` settings, `None` with touch off. The PC takes touch whenever its
@@ -49,6 +49,8 @@ pub struct Settings {
 /// What the rest of the agent sees of the side channel.
 #[derive(Clone, Debug, Default)]
 pub struct Status {
+    /// Live LAN candidates, including while this machine is awaiting pairing.
+    pub directory: discover::Directory,
     /// Initial setup completed and the agent entered its listen or reconnect loop.
     pub started: bool,
     pub peer: Option<Peer>,
@@ -88,6 +90,7 @@ const BACKOFF_MIN: Duration = Duration::from_millis(500);
 const BACKOFF_MAX: Duration = Duration::from_secs(10);
 /// How long each discovery attempt looks for the Mac on the local network.
 const DISCOVER_WAIT: Duration = Duration::from_secs(1);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 /// How long a stopping agent waits for its close to reach the peer.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
@@ -106,15 +109,45 @@ async fn run_with_hello(
     stop: CancellationToken,
     hello: fn() -> Hello,
 ) -> Result<()> {
-    let role = match settings.mode {
-        Mode::Listen(_) => Role::Listen,
-        Mode::Connect { .. } => Role::Connect,
+    let (role, addr) = match settings.mode {
+        Mode::Listen(addr) => (Role::Listen, addr),
+        Mode::Connect { port, .. } => (
+            Role::Connect,
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)),
+        ),
+    };
+    let ours = settings.identity.fingerprint;
+    let port = discover::port(addr.port());
+    let _responder = AbortOnDrop(tokio::spawn(discover::answer(
+        SocketAddr::new(addr.ip(), port),
+        ours,
+        addr.port(),
+        role,
+        stop.clone(),
+    )));
+    let directory = status.borrow().directory.clone();
+    let _refresh = AbortOnDrop(tokio::spawn(async move {
+        loop {
+            if let Err(e) = directory.refresh(port, ours, DISCOVER_WAIT).await {
+                debug!("LAN directory refresh failed: {e:#}");
+            }
+            sleep(REFRESH_INTERVAL).await;
+        }
+    }));
+    let Some(peer) = settings.peer else {
+        let message = format!(
+            "Set peer_fingerprint in agent.toml and restart to connect. This machine's fingerprint is {ours}."
+        );
+        info!("{message}");
+        status.send_modify(|s| s.problem = Some(message));
+        stop.cancelled().await;
+        return Ok(());
     };
     let ctx = Arc::new(Ctx {
         hello,
         role,
-        peer: settings.peer,
-        ours: settings.identity.fingerprint,
+        peer,
+        ours,
         audio: settings.audio,
         touch: settings.touch.clone(),
         status,
@@ -164,12 +197,6 @@ async fn listen(
     // the socket fails, it's opened again.
     let mut endpoint = Endpoint::server(config.clone(), addr)
         .with_context(|| format!("can't listen on UDP {addr}"))?;
-    tokio::spawn(discover::answer(
-        SocketAddr::new(addr.ip(), discover::port(addr.port())),
-        ctx.ours,
-        addr.port(),
-        stop.clone(),
-    ));
     let mut backoff = Backoff::default();
     ctx.status.send_modify(|status| status.started = true);
     loop {
@@ -260,16 +287,10 @@ async fn dial(
     ctx: &Ctx,
 ) -> Result<(Endpoint, Connection), String> {
     let discovery = discover::find(discover::port(port), ctx.peer, DISCOVER_WAIT);
-    let addr = locate(server, port, discovery)
+    let target = locate(server, port, discovery)
         .await
         .map_err(|e| format!("{e:#}"))?;
-    // A wildcard bind lets the OS choose the source interface for this destination.
-    let local = if addr.is_ipv4() {
-        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
-    } else {
-        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
-    };
-    let endpoint = Endpoint::client(local).map_err(|e| format!("can't open a UDP socket: {e}"))?;
+    let (endpoint, addr) = target.endpoint().map_err(|e| format!("{e:#}"))?;
     let conn = endpoint
         .connect_with(config.clone(), addr, tls::SERVER_NAME)
         .map_err(|e| format!("can't connect to {addr}: {e}"))?
@@ -278,24 +299,69 @@ async fn dial(
     Ok((endpoint, conn))
 }
 
+#[derive(Debug, PartialEq)]
+enum Target {
+    Configured(SocketAddr),
+    Discovered(discover::Route),
+}
+
+impl Target {
+    fn endpoint(&self) -> Result<(Endpoint, SocketAddr)> {
+        match self {
+            Self::Configured(addr) => {
+                // Explicit destinations, including tailnet addresses, use the system route.
+                let local = if addr.is_ipv4() {
+                    SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
+                } else {
+                    SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
+                };
+                Ok((
+                    Endpoint::client(local).context("can't open a UDP socket")?,
+                    *addr,
+                ))
+            }
+            Self::Discovered(route) => {
+                let socket = route.open_socket().with_context(|| {
+                    format!(
+                        "can't open a UDP socket on {} ({})",
+                        route.interface, route.source
+                    )
+                })?;
+                info!(
+                    "connecting to {} via {} from {}",
+                    route.address,
+                    route.interface,
+                    socket.local_addr()?
+                );
+                let endpoint = Endpoint::new(
+                    quinn::EndpointConfig::default(),
+                    None,
+                    socket,
+                    Arc::new(quinn::TokioRuntime),
+                )
+                .context("can't start the LAN QUIC endpoint")?;
+                Ok((endpoint, route.address))
+            }
+        }
+    }
+}
+
 /// Resolve an explicit server on each attempt. Only poll LAN discovery in automatic mode.
 async fn locate(
     server: Option<&str>,
     port: u16,
-    discovery: impl Future<Output = Result<Option<SocketAddr>>>,
-) -> Result<SocketAddr> {
+    discovery: impl Future<Output = Result<Option<discover::Route>>>,
+) -> Result<Target> {
     if let Some(host) = server {
         return tokio::net::lookup_host((host, port))
             .await
             .with_context(|| format!("can't resolve configured server {host}"))?
             .next()
+            .map(Target::Configured)
             .with_context(|| format!("{host} has no address"));
     }
     match discovery.await? {
-        Some(addr) => {
-            debug!("found the Mac at {addr}");
-            Ok(addr)
-        }
+        Some(route) => Ok(Target::Discovered(route)),
         None => bail!(
             "the Mac didn't answer on the local network: is crossglide running there, on the \
              same network? (If it's on another network, set `server` to its address.)"
@@ -655,21 +721,25 @@ mod tests {
 
     impl Agent {
         fn start(mode: Mode, identity: &Identity, peer: &Identity) -> Self {
+            Self::with_hello(mode, identity, Some(peer.fingerprint), transport_hello)
+        }
+
+        fn with_hello(
+            mode: Mode,
+            identity: &Identity,
+            peer: Option<Fingerprint>,
+            hello: fn() -> Hello,
+        ) -> Self {
             let (sender, status) = watch::channel(Status::default());
             let stop = CancellationToken::new();
             let settings = Settings {
                 mode,
                 identity: identity.clone(),
-                peer: peer.fingerprint,
+                peer,
                 audio: None,
                 touch: None,
             };
-            let task = tokio::spawn(run_with_hello(
-                settings,
-                sender,
-                stop.clone(),
-                transport_hello,
-            ));
+            let task = tokio::spawn(run_with_hello(settings, sender, stop.clone(), hello));
             Self { status, stop, task }
         }
 
@@ -729,13 +799,54 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(selected, tailnet);
+        assert_eq!(selected, Target::Configured(tailnet));
 
-        let lan = SocketAddr::from(([192, 168, 1, 20], 5001));
+        let lan = discover::Route {
+            address: SocketAddr::from(([192, 168, 1, 20], 5001)),
+            interface: "en0".into(),
+            index: 4,
+            source: Ipv4Addr::new(192, 168, 1, 10),
+        };
         assert_eq!(
-            locate(None, 5000, async { Ok(Some(lan)) }).await.unwrap(),
-            lan
+            locate(None, 5000, async { Ok(Some(lan.clone())) })
+                .await
+                .unwrap(),
+            Target::Discovered(lan)
         );
+    }
+
+    #[tokio::test]
+    async fn discovered_endpoint_uses_the_reply_interfaces_source_address() {
+        let interface = if_addrs::get_if_addrs()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.ip() == Ipv4Addr::LOCALHOST && i.index.is_some())
+            .expect("IPv4 loopback interface");
+        let route = discover::Route {
+            address: SocketAddr::from((Ipv4Addr::LOCALHOST, free_port())),
+            interface: interface.name,
+            index: interface.index.unwrap(),
+            source: Ipv4Addr::LOCALHOST,
+        };
+        let remote = route.address;
+        let (endpoint, target) = Target::Discovered(route).endpoint().unwrap();
+        assert_eq!(endpoint.local_addr().unwrap().ip(), Ipv4Addr::LOCALHOST);
+        assert_eq!(target, remote);
+    }
+
+    #[tokio::test]
+    async fn unpaired_agent_waits_for_setup_without_opening_the_quic_port() {
+        let [identity] = identities();
+        let port = free_port();
+        let mut agent = Agent::with_hello(listen(port), &identity, None, transport_hello);
+        let status = agent
+            .wait_for("pairing instructions", |s| s.problem.is_some())
+            .await;
+        assert!(!status.started);
+        assert!(status.peer.is_none());
+        assert!(status.problem.unwrap().contains("peer_fingerprint"));
+        let _socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        agent.stop().await;
     }
 
     #[tokio::test]
@@ -892,12 +1003,14 @@ mod tests {
         p.wait_for("the PC to see the Mac leave", |s| s.peer.is_none())
             .await;
         wait_until_free(port).await;
-        let m = Agent::start(listen(port), &mac, &pc);
+        // The restarted peer now advertises the current touch capabilities.
+        let m = Agent::with_hello(listen(port), &mac, Some(pc.fingerprint), Hello::ours);
         let reconnected = p
             .wait_for("the second connection", |s| s.peer.is_some())
             .await
             .peer
             .unwrap();
+        assert_eq!(reconnected.hello.features, Hello::ours().features);
         assert_eq!(
             reconnected.conn.remote_address(),
             SocketAddr::from((Ipv4Addr::LOCALHOST, port))
