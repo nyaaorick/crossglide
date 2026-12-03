@@ -23,6 +23,7 @@ jobs:
       github.sha == inputs.commit && vars.SIGNPATH_RELEASE_COMMIT == github.sha
     runs-on: windows-2022
     outputs:
+      publisher: ${{ steps.build.outputs.publisher }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       sha256: ${{ steps.build.outputs.sha256 }}
       run_attempt: ${{ steps.build.outputs.run_attempt }}
@@ -34,7 +35,13 @@ jobs:
       - id: build
         name: Build the locked Windows tray
         shell: pwsh
+        env:
+          SIGNPATH_PUBLISHER: ${{ vars.WINDOWS_UPDATE_PUBLISHER }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_PUBLISHER) -or $env:SIGNPATH_PUBLISHER -match '[\r\n]') {
+            throw 'Configure the approved publisher before building the installed updater'
+          }
+          "publisher=$env:SIGNPATH_PUBLISHER" >> $env:GITHUB_OUTPUT
           python -B packaging/windows/signpath.py build target/signpath/build/crossglide.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $digest = (Get-FileHash target/signpath/build/crossglide.exe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -59,6 +66,7 @@ jobs:
       contents: read
     env:
       DOTNET_ROLL_FORWARD: Major
+      BUILD_PUBLISHER: ${{ needs.build.outputs.publisher }}
       EXE_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
       EXE_SHA256: ${{ needs.build.outputs.sha256 }}
       SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}

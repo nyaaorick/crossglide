@@ -1,4 +1,7 @@
-//! Run the independently bootstrapped preview helper from the installed tray.
+//! Installed tray update entry points and background personal preview checks.
+#[cfg(any(windows, test))]
+pub(crate) mod windows;
+
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

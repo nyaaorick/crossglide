@@ -82,12 +82,18 @@ class SigningRelease(unittest.TestCase):
                          SIGNPATH_PROJECT="fixture", SIGNPATH_POLICY="member-approval",
                          SIGNPATH_ORGANIZATION_ID="bbbbbbbb-1234-4321-9999-000000000000",
                          SIGNPATH_EXE_CONFIGURATION="tray", SIGNPATH_MSI_CONFIGURATION="installer",
-                         SIGNPATH_PUBLISHER=PUBLISHER)
+                         BUILD_PUBLISHER=PUBLISHER, SIGNPATH_PUBLISHER=PUBLISHER)
         env.start()
         self.addCleanup(env.stop)
         for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "MSI_SHA256", "MSI_ARTIFACT_ID",
                      "EXE_REQUEST_ID", "MSI_REQUEST_ID"):
             os.environ.pop(name, None)
+
+    def test_updater_publisher_must_match_approved_signing_policy(self):
+        with patch.dict(os.environ, BUILD_PUBLISHER="CN=Other"):
+            with self.assertRaisesRegex(ValueError, "updater publisher"):
+                signing.run("prepare-exe", self.root, self.native)
+        self.assertFalse((self.root / "exe-request.json").exists())
 
     def native(self, command, *paths):
         self.calls.append(command)

@@ -44,6 +44,9 @@ def request(kind, unsigned):
             os.environ["GITHUB_WORKFLOW_REF"] != f"{repository}/.github/workflows/signpath-windows.yml@{ref}" or
             identity["commit"] != head or setting("APPROVED_COMMIT") != head):
         raise ValueError("Release source differs from the protected dispatch and reviewed commit")
+    publisher = setting("SIGNPATH_PUBLISHER")
+    if setting("BUILD_PUBLISHER") != publisher:
+        raise ValueError("Installed updater publisher differs from the protected signing policy")
     artifact = kind.upper()
     digest = gate.digest(only_file(unsigned))
     if digest != setting(f"{artifact}_SHA256"):
@@ -53,7 +56,7 @@ def request(kind, unsigned):
                 sha256=digest, organization=setting("SIGNPATH_ORGANIZATION_ID"),
                 project=setting("SIGNPATH_PROJECT"), policy=setting("SIGNPATH_POLICY"),
                 artifact_configuration=setting(f"SIGNPATH_{artifact}_CONFIGURATION"),
-                publisher=setting("SIGNPATH_PUBLISHER"))
+                publisher=publisher)
 
 
 def save(path, record):
