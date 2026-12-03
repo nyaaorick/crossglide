@@ -29,7 +29,7 @@ Software KVMs move a mouse pointer. Crossglide moves a **touchpad**.
 
 ## Status
 
-Crossglide 处于 **alpha** 阶段。Mac 测试包的安装和配对见 [macOS 平台说明](packaging/macos/README.md)。Windows x86_64 MSI 目前仅供构建验证，构建、安装、配对和升级步骤见 [Windows 安装说明](packaging/windows/README.md)。下方保留双平台源码调试流程。
+Crossglide is in alpha. To install a verified build, match the version and architecture in the release manifest to your machine, then follow the [macOS installation steps](packaging/macos/README.md) or [Windows installation steps](packaging/windows/README.md). The [release guide](docs/RELEASING.md) explains which packages are eligible for public download and how to verify them.
 
 For Windows release signing, approval and privacy, see the [Code signing policy](docs/code-signing.md).
 
