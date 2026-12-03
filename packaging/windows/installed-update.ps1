@@ -1,6 +1,6 @@
 # This helper runs outside the MSI install directory so Windows Installer can replace the tray.
 param(
-    [ValidateSet('Prepare', 'Commit', 'Recover')][string]$Operation,
+    [ValidateSet('Prepare', 'Commit', 'CommitFromTray', 'Recover')][string]$Operation,
     [string]$Manifest, [string]$InstalledMsi, [string]$InstalledVersion,
     [string]$Publisher, [string]$TestThumbprint
 )
@@ -286,7 +286,10 @@ function Prepare-Update($state) {
         $current = Save-Package $original $InstalledVersion $null $registration
     } else { throw 'Prepare requires the original signed fixture MSI for recovery' }
 
-    $source = if ($Manifest -match '^https://') { [Uri]::new([Uri]$Manifest, $asset.file).AbsoluteUri }
+    $latest = 'https://github.com/nyaaorick/crossglide/releases/latest/download/updater-assets.json'
+    $source = if ($Manifest -ceq $latest) {
+                  "https://github.com/nyaaorick/crossglide/releases/download/v$($release.version)/$($asset.file)"
+              } elseif ($Manifest -match '^https://') { [Uri]::new([Uri]$Manifest, $asset.file).AbsoluteUri }
               else { Join-Path (Split-Path ([IO.Path]::GetFullPath($Manifest))) $asset.file }
     $candidate = Save-Package $source $release.version $asset.sha256 $null
     Assert-Installed $InstalledVersion
@@ -316,6 +319,14 @@ function Commit-Update($state) {
     if ($state.phase -cne 'staged' -or $state.current.version -cne $InstalledVersion -or
         (ConvertTo-StableVersion $state.candidate.version) -le (ConvertTo-StableVersion $InstalledVersion)) {
         throw 'Expected a newer staged MSI for the installed app'
+    }
+    if ($Operation -eq 'CommitFromTray') {
+        Assert-Installed $InstalledVersion
+        (Open-Package $state.current (Get-Registration)).Dispose()
+        (Open-Package $state.candidate $null).Dispose()
+        [Console]::Out.WriteLine('ready')
+        [Console]::Out.Flush()
+        if ([Console]::In.ReadLine() -cne 'apply') { return }
     }
     Wait-InstalledExit
     Assert-Installed $InstalledVersion
@@ -371,7 +382,7 @@ function Invoke-InstalledUpdate {
             Restore-Update $state
         } elseif ($Operation -eq 'Prepare') {
             return Prepare-Update $state
-        } elseif ($Operation -eq 'Commit') {
+        } elseif ($Operation -in 'Commit', 'CommitFromTray') {
             Commit-Update $state
         } elseif ($Operation -eq 'Recover') {
             Assert-Installed $InstalledVersion

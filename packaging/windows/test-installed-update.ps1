@@ -191,6 +191,19 @@ $script:signerPin = 'b' * 40
 Assert-Rejected { Act Prepare } 'replacement of a valid staged update by a package signed with another key'
 Assert-True ($prepared -ceq [IO.File]::ReadAllText($journalFile)) 'Lost the previously prepared update'
 
+# With a staged MSI, a busy tray cancels preflight by closing its input.
+Reset-Install
+Stage
+$inputBackup = [Console]::In
+try {
+    [Console]::SetIn([IO.StringReader]::new(''))
+    Assert-True ((Act CommitFromTray) -eq 0) 'Could not cancel idle commit'
+    Assert-True (!$script:waited -and !$script:msiCalls.Count) 'Cancellation changed the installation'
+    [Console]::SetIn([IO.StringReader]::new("apply`n"))
+    Assert-True ((Act CommitFromTray) -eq 0) 'Idle commit failed'
+    Assert-True ($script:starts[0] -eq $releaseVersion) 'Idle commit failed to restart the tray'
+} finally { [Console]::SetIn($inputBackup) }
+
 foreach ($fault in 'signature', 'publisher', 'architecture', 'digest') {
     Reset-Install
     Stage
@@ -244,7 +257,7 @@ Reset-Install
 $TestThumbprint = ''
 $Publisher = $approvedSubject
 $InstalledMsi = ''
-$Manifest = "https://github.com/nyaaorick/crossglide/releases/download/v$releaseVersion/updater-assets.json"
+$Manifest = 'https://github.com/nyaaorick/crossglide/releases/latest/download/updater-assets.json'
 $publicRelease = $json | ConvertFrom-Json
 $publicRelease.distribution = 'candidate'
 function Invoke-WebRequest([switch]$UseBasicParsing, $Uri, $OutFile, $TimeoutSec) {
