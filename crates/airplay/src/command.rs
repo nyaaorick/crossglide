@@ -4,6 +4,11 @@ use std::ffi::OsString;
 use std::io::{IsTerminal, Write, stderr, stdout};
 use std::path::{Path, PathBuf};
 
+/// Shared by the foreground command and tray so both acquire the same receiver lock.
+pub fn default_state_dir() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|dir| dir.join("crossglide/airplay"))
+}
+
 #[cfg(unix)]
 fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
     use tokio::signal::unix::{SignalKind, signal};
@@ -34,7 +39,7 @@ pub async fn run_command(usage: &str, mut args: impl Iterator<Item = OsString>) 
         bail!("{usage}");
     }
     let dir = state_dir
-        .or_else(|| dirs::data_local_dir().map(|p| p.join("crossglide/airplay")))
+        .or_else(default_state_dir)
         .context("could not locate the user data directory")?;
     let interrupt = stop_signal()?;
     if command == "discover" {

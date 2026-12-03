@@ -5,7 +5,6 @@
 // No console window in release builds on Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[cfg(any(target_os = "macos", test))]
 mod airplay;
 mod autostart;
 mod driver;
@@ -421,8 +420,9 @@ struct Tray {
     peers: PeerMenu,
     #[cfg(target_os = "macos")]
     panel: MenuItem,
-    #[cfg(target_os = "macos")]
     airplay: MenuItem,
+    #[cfg(not(target_os = "macos"))]
+    fullscreen: CheckMenuItem,
     #[cfg(target_os = "macos")]
     input: macos::InputMenu,
     quit: MenuItem,
@@ -462,7 +462,6 @@ impl Tray {
         let panel = MenuItem::new("Open connection panel", true, None);
         #[cfg(target_os = "macos")]
         menu.append(&panel)?;
-        #[cfg(target_os = "macos")]
         let airplay = {
             let (label, enabled) = airplay::Control::default().menu();
             let item = MenuItem::new(label, enabled, None);
@@ -471,6 +470,10 @@ impl Tray {
         };
         #[cfg(target_os = "macos")]
         let input = macos::InputMenu::append(&menu)?;
+        #[cfg(not(target_os = "macos"))]
+        let fullscreen = CheckMenuItem::new("Fullscreen mirroring", true, false, None);
+        #[cfg(not(target_os = "macos"))]
+        menu.append(&fullscreen)?;
         #[cfg(not(target_os = "macos"))]
         let peers = PeerMenu::append(&menu)?;
         menu.append(&audio)?;
@@ -504,13 +507,22 @@ impl Tray {
             peers,
             #[cfg(target_os = "macos")]
             panel,
-            #[cfg(target_os = "macos")]
             airplay,
+            #[cfg(not(target_os = "macos"))]
+            fullscreen,
             #[cfg(target_os = "macos")]
             input,
             quit,
             shown: None,
         })
+    }
+
+    fn show_airplay(&self, receiver: &airplay::Control) {
+        let (label, enabled) = receiver.menu();
+        self.airplay.set_text(label);
+        self.airplay.set_enabled(enabled);
+        #[cfg(not(target_os = "macos"))]
+        self.fullscreen.set_enabled(receiver.can_select_mode());
     }
 
     fn action(&self, menu: &MenuEvent, agent: &mut Agent, dir: &Path) {
@@ -561,6 +573,7 @@ impl Tray {
 #[cfg(not(target_os = "macos"))]
 enum UiEvent {
     Menu(MenuEvent),
+    AirPlay(airplay::Event),
     /// The touchpad driver install finished, with this text for its menu item.
     Driver(String),
 }
@@ -571,6 +584,7 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
     use tao::event::{Event, StartCause};
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
 
+    let mut receiver = airplay::Control::default();
     let mut update_exit = None;
     let mut ready_since = None;
     let event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
@@ -595,6 +609,16 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
                     return;
                 }
             },
+            Event::LoopDestroyed => {
+                agent.runtime.block_on(receiver.shutdown());
+                return;
+            }
+            Event::UserEvent(UiEvent::AirPlay(event)) => {
+                receiver.complete(event);
+                if let Some(tray) = &tray {
+                    tray.show_airplay(&receiver);
+                }
+            }
             Event::UserEvent(UiEvent::Driver(text)) => {
                 if let Some(tray) = &tray {
                     tray.driver.set_text(text);
@@ -618,6 +642,16 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
                         };
                         let _ = proxy.send_event(UiEvent::Driver(short(&text, LINE)));
                     });
+                } else if menu.id == *tray.airplay.id() {
+                    let Some(state_dir) = crossglide_airplay::default_state_dir() else {
+                        error!("cannot locate the AirPlay receiver data directory");
+                        return;
+                    };
+                    let proxy = proxy.clone();
+                    receiver.toggle(state_dir, tray.fullscreen.is_checked(), move |event| {
+                        let _ = proxy.send_event(UiEvent::AirPlay(event));
+                    });
+                    tray.show_airplay(&receiver);
                 } else if menu.id == *tray.quit.id() {
                     info!("quitting");
                     agent.stop();
@@ -660,7 +694,7 @@ fn run(mut agent: Agent, dir: std::path::PathBuf, mut ready_file: Option<std::pa
             }
             if ready_file.is_none()
                 && update_exit
-                    .get_or_insert_with(update::start)
+                    .get_or_insert_with(|| update::start(receiver.activity.clone()))
                     .try_recv()
                     .is_ok()
             {
