@@ -1,7 +1,7 @@
-use crate::{Mirroring, Receiver};
+use crate::{Mirroring, Receiver, SessionState};
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
-use std::io::{Write, stdout};
+use std::io::{IsTerminal, Write, stderr, stdout};
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
@@ -55,7 +55,16 @@ async fn mirror(dir: &Path, interrupt: impl Future<Output = ()>) -> Result<()> {
             tokio::select! {
                 biased;
                 _ = &mut interrupt => return Ok(()),
-                state = receiver.next_state() => writeln!(stdout(), "AirPlay session: {:?}", state?)?,
+                state = receiver.next_state() => match state? {
+                    SessionState::Pairing(code) => {
+                        writeln!(stdout(), "AirPlay session: waiting for authorization.")?;
+                        let mut terminal = stderr();
+                        if terminal.is_terminal() {
+                            writeln!(terminal, "Enter this code on the sender: {}", code.as_str())?;
+                        }
+                    }
+                    state => writeln!(stdout(), "AirPlay session: {state:?}")?,
+                },
             }
         }
     }
