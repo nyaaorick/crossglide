@@ -2,13 +2,13 @@
 
 Start Crossglide on both machines. Open the connection panel from the Mac menu bar or the LAN device list in the Windows tray. Refresh the list and choose the other machine by name, platform and availability.
 
-- On Windows, selecting the paired Mac uses LAN discovery for the current run. Crossglide keeps the manual `server` setting in `agent.toml` for the next launch.
+- On Windows, selecting the paired Mac dials its advertised address from the interface that discovered it. If the connection drops, the PC looks up the pinned Mac again on the LAN. Crossglide keeps the manual `server` setting in `agent.toml` for the next launch.
 - On the Mac, selecting the paired PC leaves the listener ready for the PC to connect.
 - Selecting a new device opens the config folder. On each machine, run `just dev fingerprint`, verify the fingerprint on the other machine, and put that value in the local `agent.toml` as `peer_fingerprint`. Restart both trays to load the pins. A discovery reply alone cannot authorize a connection.
 
 The agent exposes live candidates through `link::Status::directory.peers()`. Each reply updates the record for that certificate, including the peer address, local interface and source address. Records expire 15 seconds after the last reply. Wi-Fi and Ethernet can both participate. The agent probes the directed broadcast address of each active IPv4 subnet with a usable broadcast range, skipping loopback and point-to-point adapters.
 
-Leave `server = ""` on the PC for automatic connection. On each attempt the PC sends the original fingerprint probe for the paired Mac, including after a drop or a change of address. Discovery uses **24801/UDP** by default. The PC opens a fresh QUIC socket on the responding interface and source address and dials the advertised side-channel port, normally **24800/UDP**. Both sides check their configured certificate pins and exchange their supported features on each new connection.
+Leave `server = ""` on the PC for automatic connection. On each automatic attempt the PC sends the original fingerprint probe for the paired Mac, including after a drop or a change of address. Discovery uses **24801/UDP** by default. The PC opens a fresh QUIC socket on the responding interface and source address and dials the advertised side-channel port, normally **24800/UDP**. Both sides check their configured certificate pins and exchange their supported features on each new connection.
 
 ## Check the path with a VPN
 

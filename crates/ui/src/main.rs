@@ -13,6 +13,7 @@ mod hint;
 mod macos;
 #[cfg(any(target_os = "macos", test))]
 mod panel;
+mod peers;
 mod update;
 
 use std::fs::{self, File, TryLockError};
@@ -111,6 +112,7 @@ struct Agent {
     settings: Result<Settings, String>,
     audio: bool,
     running: Option<Running>,
+    peer_notice: Option<(std::time::Instant, String)>,
     /// Why the agent stopped by itself, if it did.
     exited: Option<String>,
 }
@@ -119,6 +121,7 @@ struct Running {
     stop: CancellationToken,
     task: JoinHandle<Result<()>>,
     status: watch::Receiver<Status>,
+    refresh: Option<JoinHandle<()>>,
 }
 
 impl Agent {
@@ -138,6 +141,7 @@ impl Agent {
             settings,
             audio: true,
             running: None,
+            peer_notice: None,
             exited: None,
         }
     }
@@ -151,7 +155,12 @@ impl Agent {
         let task = self
             .runtime
             .spawn(link::run(settings, sender, stop.clone()));
-        self.running = Some(Running { stop, task, status });
+        self.running = Some(Running {
+            stop,
+            task,
+            status,
+            refresh: None,
+        });
         self.exited = None;
     }
 
@@ -210,6 +219,23 @@ struct View {
 }
 
 fn view(agent: &Agent, status: Status) -> View {
+    let mut view = connection_view(agent, status);
+    if let Some((until, message)) = &agent.peer_notice
+        && *until > std::time::Instant::now()
+    {
+        view.detail.clone_from(message);
+    } else if agent
+        .running
+        .as_ref()
+        .and_then(|r| r.refresh.as_ref())
+        .is_some_and(|task| !task.is_finished())
+    {
+        view.detail = "Refreshing LAN devices…".into();
+    }
+    view
+}
+
+fn connection_view(agent: &Agent, status: Status) -> View {
     let settings = match &agent.settings {
         Ok(settings) => settings,
         Err(e) => {
