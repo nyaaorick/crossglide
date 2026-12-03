@@ -54,7 +54,7 @@ def write_notices(stage):
     collector = runpy.run_path(str(ROOT / "packaging/macos/package.py"))["notices"]
     collector(stage, metadata["packages"], TARGET)
     tree = subprocess.check_output(
-        ["cargo", "tree", "--locked", "--target", TARGET, "-p", "crossglide-ui",
+        ["cargo", "tree", "--color", "never", "--locked", "--target", TARGET, "-p", "crossglide-ui",
          "-e", "normal", "--prefix", "none", "--format", "{p}"], encoding="utf-8")
     selected = {line.split(" (")[0] for line in tree.splitlines()}
     packages = {key: p for p in metadata["packages"]
