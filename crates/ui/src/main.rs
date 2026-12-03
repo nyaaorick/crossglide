@@ -374,36 +374,6 @@ impl PeerMenu {
     }
 }
 
-#[cfg(all(test, not(target_os = "macos")))]
-mod peer_menu_tests {
-    use super::{PeerMenu, peers::PeerRow};
-    use crossglide_agent::identity::Fingerprint;
-
-    #[test]
-    fn queued_tray_click_follows_identity_after_refresh_and_ignores_removed_or_disabled_rows() {
-        let identity = Fingerprint::from_bytes([1; 32]);
-        let id = format!("lan-peer-{identity}");
-        let mut rows = vec![PeerRow {
-            identity,
-            label: "Mac".into(),
-            selectable: true,
-        }];
-        rows.insert(
-            0,
-            PeerRow {
-                identity: Fingerprint::from_bytes([2; 32]),
-                ..rows[0].clone()
-            },
-        );
-        assert_eq!(PeerMenu::selection(&id, &rows), Some(identity));
-        assert_eq!(PeerMenu::selection(PeerMenu::REFRESH_ID, &rows), None);
-        rows[1].selectable = false;
-        assert_eq!(PeerMenu::selection(&id, &rows), None);
-        rows.pop();
-        assert_eq!(PeerMenu::selection(&id, &rows), None);
-    }
-}
-
 struct Tray {
     icon: TrayIcon,
     launch_label: &'static str,
@@ -670,5 +640,35 @@ fn open(path: &Path) {
     };
     if let Err(e) = Command::new(program).arg(path).spawn() {
         warn!("can't open {}: {e}", path.display());
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod peer_menu_tests {
+    use super::{PeerMenu, peers::PeerRow};
+    use crossglide_agent::identity::Fingerprint;
+
+    #[test]
+    fn queued_tray_click_follows_identity_after_refresh_and_ignores_removed_or_disabled_rows() {
+        let identity = Fingerprint::from_bytes([1; 32]);
+        let id = format!("lan-peer-{identity}");
+        let mut rows = vec![PeerRow {
+            identity,
+            label: "Mac".into(),
+            selectable: true,
+        }];
+        rows.insert(
+            0,
+            PeerRow {
+                identity: Fingerprint::from_bytes([2; 32]),
+                ..rows[0].clone()
+            },
+        );
+        assert_eq!(PeerMenu::selection(&id, &rows), Some(identity));
+        assert_eq!(PeerMenu::selection(PeerMenu::REFRESH_ID, &rows), None);
+        rows[1].selectable = false;
+        assert_eq!(PeerMenu::selection(&id, &rows), None);
+        rows.pop();
+        assert_eq!(PeerMenu::selection(&id, &rows), None);
     }
 }
