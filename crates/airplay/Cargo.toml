@@ -10,7 +10,10 @@ anyhow = "1"
 dirs = "7"
 getrandom = "0.4"
 tempfile = "3"
-tokio = { version = "1", features = ["net", "macros", "rt", "signal", "time"] }
+tokio = { version = "1", features = ["net", "macros", "rt", "signal", "time", "process", "io-util"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["term", "signal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 if-addrs = "0.15"

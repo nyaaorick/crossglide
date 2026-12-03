@@ -1,4 +1,6 @@
-//! Opt-in AirPlay discovery. An accepted TCP connection is the boundary for future pairing.
+//! Opt-in AirPlay mirroring and standalone discovery diagnostics.
+mod mirroring;
+pub use mirroring::{Mirroring, PairingCode, SessionState};
 mod command;
 pub use command::run_command;
 
@@ -51,18 +53,7 @@ impl Receiver {
         if let Some(port) = self.port()? {
             return Ok(port);
         }
-        let mut directory = fs::DirBuilder::new();
-        directory.recursive(true);
-        #[cfg(unix)]
-        directory.mode(0o700);
-        directory.create(state_dir)?;
-        let lock = File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(state_dir.join("receiver.lock"))?;
-        lock.try_lock()
-            .context("receiver state directory is in use")?;
+        let lock = lock_directory(state_dir)?;
         let id = device_id(state_dir)?;
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
         let port = listener.local_addr()?.port();
@@ -100,6 +91,22 @@ impl Receiver {
         }
         Ok(())
     }
+}
+
+fn lock_directory(state_dir: &Path) -> Result<File> {
+    let mut directory = fs::DirBuilder::new();
+    directory.recursive(true);
+    #[cfg(unix)]
+    directory.mode(0o700);
+    directory.create(state_dir)?;
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(state_dir.join("receiver.lock"))?;
+    lock.try_lock()
+        .context("receiver state directory is in use")?;
+    Ok(lock)
 }
 
 fn device_id(dir: &Path) -> Result<String> {

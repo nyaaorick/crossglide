@@ -1358,6 +1358,7 @@ dependencies = [
  "getrandom 0.4.3",
  "if-addrs",
  "mdns-sd",
+ "nix 0.31.4",
  "tempfile",
  "tokio",
 ]

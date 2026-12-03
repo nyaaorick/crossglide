@@ -52,6 +52,9 @@ impl Control {
                 );
             }
             Phase::Running(SessionState::Connected) => ("Stop AirPlay receiver (connected)", true),
+            Phase::Running(SessionState::Authorized) => {
+                ("Stop AirPlay receiver (authorized)", true)
+            }
             Phase::Running(SessionState::Video) => ("Stop AirPlay receiver (video)", true),
             Phase::Stopping => ("Stopping AirPlay receiver…", false),
         };
