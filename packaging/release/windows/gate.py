@@ -76,9 +76,8 @@ def read_record(stage, mode):
             raise ValueError(f"Expected a regular file: {path}")
     record.update(sha256=digest(msi), manifest_sha256=digest(manifest))
     data = json.loads(manifest.read_bytes())
-    require_fields(data, {key: record[key] for key in ("repository", "commit", "version", "target",
-                                                                  "file", "run_id", "run_attempt", "sha256")},
-                   "Package manifest")
+    identity_fields = ("repository", "commit", "version", "target", "file", "run_id", "run_attempt", "sha256")
+    require_fields(data, {key: record[key] for key in identity_fields}, "Package manifest")
     require_fields(data, {"architecture": "x86_64"}, "Package manifest")
     if checksum.read_bytes() != f"{record['sha256']}  {msi.name}\n".encode():
         raise ValueError("Checksum sidecar differs from the MSI")
@@ -102,7 +101,11 @@ def approve(record, mode):
         approval = os.environ.get("DISTRIBUTION_APPROVAL")
         if not approval:
             raise ValueError("Missing distribution approval")
-        require_fields(json.loads(approval), dict(record, decision="approved"), "Distribution approval")
+        decision = json.loads(approval)
+        require_fields(decision, dict(record, decision="approved"), "Distribution approval")
+        evidence = decision.get("evidence")
+        if not isinstance(evidence, str) or not evidence.strip():
+            raise ValueError("Distribution approval is missing review evidence")
 
 
 def select_paths(stage, record, mode, patterns):

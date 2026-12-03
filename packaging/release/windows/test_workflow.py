@@ -106,5 +106,32 @@ class WindowsWorkflow(unittest.TestCase):
         self.assertIn("inputs.distribution == 'candidate'", jobs["prerelease"]["if"])
 
 
+class ApprovalSource(unittest.TestCase):
+    def test_only_current_main_can_supply_the_decision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "review"
+            checkout = Path(temp) / "runner"
+            git = ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid",
+                   "-c", "commit.gpgsign=false"]
+            subprocess.run([*git, "init", "-qb", "main", source], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "Fixture"], cwd=source, check=True)
+            subprocess.run([*git, "clone", "-q", source.as_uri(), checkout], check=True)
+            record = Path("packaging/release/windows/approvals/126-1.json")
+            for repo in (source, checkout):
+                (repo / record).parent.mkdir(parents=True)
+            (checkout / record).write_text('{"decision":"approved"}')
+            command = ["bash", gate.ROOT / "packaging/release/windows/approval.sh"]
+            env = dict(os.environ, GITHUB_RUN_ID="126", GITHUB_RUN_ATTEMPT="1")
+            missing = subprocess.run(command, cwd=checkout, env=env, capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("No decision on main", missing.stderr)
+            for decision in ("approved", "withdrawn"):
+                (source / record).write_text(json.dumps({"decision": decision}))
+                subprocess.run([*git, "add", record], cwd=source, check=True)
+                subprocess.run([*git, "commit", "-qm", decision], cwd=source, check=True)
+                read = subprocess.run(command, cwd=checkout, env=env, capture_output=True, text=True, check=True)
+                self.assertEqual(json.loads(read.stdout), {"decision": decision})
+
+
 if __name__ == "__main__":
     unittest.main()

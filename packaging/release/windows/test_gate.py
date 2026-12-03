@@ -95,6 +95,9 @@ class WindowsHandoff(unittest.TestCase):
         review = self.run_gate("inspect", "candidate")
         self.run_gate("select", "candidate", error="Missing distribution approval")
         approval = dict(review, decision="approved")
+        self.env["DISTRIBUTION_APPROVAL"] = json.dumps(approval)
+        self.run_gate("select", "candidate", error="missing review evidence")
+        approval["evidence"] = "Reviewed the test inventory and fixture redistribution grant."
         for key, stale in (("decision", "denied"), ("commit", "d" * 40), ("version", "2.0.1"),
                            ("run_id", "818"), ("run_attempt", "2"), ("sha256", "e" * 64),
                            ("manifest_sha256", "f" * 64), ("file", "other.msi")):
