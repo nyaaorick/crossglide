@@ -76,9 +76,11 @@ def write_notices(stage):
     return licenses
 
 
-def build_tray(target_directory):
-    subprocess.run(["cargo", "build", "--release", "--locked", "--target", TARGET,
-                    "-p", "crossglide-ui"], check=True)
+def build_tray(target_directory, *, stable=False):
+    command = ["cargo", "build", "--release", "--locked", "--target", TARGET, "-p", "crossglide-ui"]
+    if stable:
+        command.extend(["--features", "stable-msi"])
+    subprocess.run(command, check=True)
     return target_directory / TARGET / "release" / "crossglide.exe"
 
 

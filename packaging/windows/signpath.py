@@ -113,7 +113,7 @@ def main():
         commit = source_commit(ROOT)
         if commit != os.environ["GITHUB_SHA"]:
             raise ValueError("Build checkout differs from the selected release commit")
-        tray = build_tray(target_directory)
+        tray = build_tray(target_directory, stable=True)
         args.exe.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(tray, args.exe)
     elif args.command == "verify-msi":

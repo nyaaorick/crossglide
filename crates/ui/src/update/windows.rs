@@ -33,8 +33,9 @@ exit $LASTEXITCODE
 
 #[cfg(windows)]
 pub(super) fn configured() -> bool {
-    cfg!(feature = "msi-update-fixture")
-        || option_env!("SIGNPATH_PUBLISHER").is_some_and(|s| !s.trim().is_empty())
+    // The signing workflow selects the stable channel. A preview builder may
+    // inherit a publisher environment variable from the user's terminal.
+    cfg!(any(feature = "stable-msi", feature = "msi-update-fixture"))
 }
 
 #[cfg(windows)]
