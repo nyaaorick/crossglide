@@ -128,8 +128,8 @@ def build_test_zip(root, version, trust, source=None):
     return version, archive
 
 
-def publish(directory, feed, key, version, archive):
-    arch = platform.machine()
+def publish(directory, feed, key, version, archive, arch=None):
+    arch = arch or platform.machine()
     cpu = "aarch64" if arch == "arm64" else arch
     asset = dict(file=archive.name, sha256=digest(archive), platform="macos",
                  architecture=arch, target=f"{cpu}-apple-darwin")
@@ -220,10 +220,18 @@ def exercise(root, native=None):
         shutil.copyfile(replacement, signed_archive)
         wrong_key = root / "wrong-key.pem"
         run("openssl", "genpkey", "-algorithm", "ed25519", "-out", wrong_key)
-        for fault in ("no update", "offline", "truncated download", "tampered ZIP", "wrong signer"):
+        for fault in ("no update", "other architecture", "offline", "truncated download",
+                      "tampered ZIP", "wrong signer"):
             running = preview.holders(exe) & preview.holders(preview.tray_lock())
             inode = app.stat().st_ino
-            if fault != "no update":
+            if fault == "other architecture":
+                other_arch = "x86_64" if platform.machine() == "arm64" else "arm64"
+                other = root / f"Crossglide-{new}-macos-{other_arch}.zip"
+                os.link(replacement, other)
+                publish(root, feed, key, new, other, arch=other_arch)
+                other.unlink()
+                assert transaction().check() == 0
+            elif fault != "no update":
                 publish(root, feed, wrong_key if fault == "wrong signer" else key, new, replacement)
                 if fault == "offline":
                     feed.unlink()
@@ -278,6 +286,8 @@ def exercise(root, native=None):
         transaction().apply()
         assert_running(new, offset)
         assert transaction().current() == new and transaction().check() == 0
+        publish(root, feed, key, old, baseline)
+        assert transaction().check() == 0
         if native:
             stop()
             job = plistlib.loads(login.read_bytes())
