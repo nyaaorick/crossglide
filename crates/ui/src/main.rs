@@ -336,7 +336,7 @@ fn icon(color: Color) -> Icon {
 #[cfg(not(target_os = "macos"))]
 struct PeerMenu {
     submenu: tray_icon::menu::Submenu,
-    rows: Vec<peers::PeerRow>,
+    rows: Option<Vec<peers::PeerRow>>,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -355,14 +355,16 @@ impl PeerMenu {
         menu.append(&submenu)?;
         Ok(Self {
             submenu,
-            rows: Vec::new(),
+            rows: Some(Vec::new()),
         })
     }
 
     fn show(&mut self, rows: Vec<peers::PeerRow>) -> Result<()> {
-        if rows == self.rows {
+        if self.rows.as_ref() == Some(&rows) {
             return Ok(());
         }
+        // Retry a partial native menu update on the next tick.
+        self.rows = None;
         // The refresh command always occupies the first position.
         while self.submenu.remove_at(1).is_some() {}
         if rows.is_empty() {
@@ -377,7 +379,7 @@ impl PeerMenu {
                 None,
             ))?;
         }
-        self.rows = rows;
+        self.rows = Some(rows);
         Ok(())
     }
 
@@ -394,7 +396,9 @@ impl PeerMenu {
     fn action(&self, event: &MenuEvent, agent: &mut Agent, dir: &Path) {
         if event.id == Self::REFRESH_ID {
             agent.refresh_peers();
-        } else if let Some(identity) = Self::selection(event.id.as_ref(), &self.rows) {
+        } else if let Some(identity) =
+            Self::selection(event.id.as_ref(), self.rows.as_deref().unwrap_or_default())
+        {
             agent.select_peer(identity, dir);
         }
     }
