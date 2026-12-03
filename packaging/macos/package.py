@@ -149,8 +149,10 @@ def package(fixture=False, destination=OUTPUT, fixture_version=None):
         subprocess.run(zip_command, check=True)
         profile = os.environ.get("CROSSGLIDE_NOTARY_PROFILE")
         if profile:
-            subprocess.run(["xcrun", "notarytool", "submit", archive, "--keychain-profile",
-                            profile, "--wait"], check=True)
+            submit = ["xcrun", "notarytool", "submit", archive, "--keychain-profile", profile, "--wait"]
+            if keychain := os.environ.get("CROSSGLIDE_NOTARY_KEYCHAIN"):
+                submit.extend(["--keychain", keychain])
+            subprocess.run(submit, check=True)
             subprocess.run(["xcrun", "stapler", "staple", app], check=True)
             subprocess.run(["xcrun", "stapler", "validate", app], check=True)
             archive.unlink()

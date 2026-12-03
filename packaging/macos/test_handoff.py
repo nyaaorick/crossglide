@@ -14,6 +14,7 @@ import zipfile
 
 from handoff import recover
 from package import BUNDLE_ID, package
+from verify import verify
 
 
 def encrypt(source, encrypted):
@@ -74,6 +75,18 @@ class HandoffTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     self.recover()
                 self.assertFalse(self.archive.exists())
+
+    def test_release_signing_requires_candidate_and_credentials(self):
+        with self.assertRaisesRegex(ValueError, "restricted to release candidates"):
+            verify(self.stage, fixture=True, production=True)
+        script = Path(__file__).with_name("signing-keychain.sh")
+        for fixture in ("true", "false"):
+            with self.subTest(fixture=fixture):
+                result = subprocess.run(["bash", script], env={"FIXTURE": fixture},
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                if fixture == "false":
+                    self.assertIn("Developer ID PKCS#12 required", result.stderr)
 
     def test_replaced_archive(self):
         with tempfile.NamedTemporaryFile(suffix=".zip") as replacement:

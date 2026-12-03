@@ -110,7 +110,7 @@ def verify_resources(resources, target):
         check_resource(resources / "THIRD-PARTY.txt", expected / "THIRD-PARTY.txt")
 
 
-def verify_bundle(mac, manifest, fixture):
+def verify_bundle(mac, manifest, fixture, production=False):
     info = plistlib.loads((mac.app / "Contents/Info.plist").read_bytes())
     assert info["CFBundleShortVersionString"] == manifest["version"]
     assert info["CFBundleIdentifier"] == manifest["bundle_id"] == "com.crossglide.tray"
@@ -118,7 +118,16 @@ def verify_bundle(mac, manifest, fixture):
     assert "host: " + manifest["target"] in output("rustc", "-vV").splitlines()
     signature = run("codesign", "-dvv", mac.app, capture_output=True, text=True).stderr
     print(signature, flush=True)
-    assert "Identifier=com.crossglide.tray" in signature and "adhoc" in signature
+    assert "Identifier=com.crossglide.tray" in signature
+    if production:
+        requirement = ("anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+                       " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists")
+        run("codesign", "--verify", "--strict", "-R=" + requirement, mac.app)
+        assert "(runtime)" in signature and "Timestamp=" in signature
+        run("xcrun", "stapler", "validate", mac.app)
+        run("spctl", "--assess", "--type", "execute", "--verbose=4", mac.app)
+    else:
+        assert "adhoc" in signature
     resources = mac.app / "Contents/Resources"
     if fixture:
         check_resource(resources / "LICENSE", ROOT / "LICENSE")
@@ -128,7 +137,9 @@ def verify_bundle(mac, manifest, fixture):
         verify_resources(resources, manifest["target"])
 
 
-def verify(directory, fixture=False):
+def verify(directory, fixture=False, production=False):
+    if production and fixture:
+        raise ValueError("Developer ID signing is restricted to release candidates")
     manifest_path, = directory.glob("*.json")
     manifest = json.loads(manifest_path.read_text())
     archive = directory / manifest["file"]
@@ -148,7 +159,7 @@ def verify(directory, fixture=False):
         peer = Installation(Path(work) / "peer", archive)
         cleanup.callback(mac.stop)
         cleanup.callback(peer.stop)
-        verify_bundle(mac, manifest, fixture=False)
+        verify_bundle(mac, manifest, fixture=False, production=production)
         own, remote = mac.first_launch(), peer.first_launch()
         port = free_port()
         mac.pair(remote, "listen", port)

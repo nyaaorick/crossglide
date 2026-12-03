@@ -7,6 +7,10 @@ on:
         description: Encrypt the Mac ZIP with the caller's key
         type: boolean
         default: true
+      production:
+        description: Sign with Developer ID and staple the Apple notarization ticket
+        type: boolean
+        default: false
       fixture:
         description: Build the redistributable native handoff fixture
         type: boolean
@@ -14,6 +18,24 @@ on:
     secrets:
       package_key:
         description: Single-line passphrase shared with the downstream verifier
+        required: false
+      developer_id_p12:
+        description: Base64-encoded Developer ID Application PKCS#12 identity
+        required: false
+      developer_id_password:
+        description: PKCS#12 export password
+        required: false
+      developer_id_identity:
+        description: SHA-1 fingerprint of the Developer ID Application certificate
+        required: false
+      notary_key_p8:
+        description: Base64-encoded App Store Connect team API private key
+        required: false
+      notary_key_id:
+        description: App Store Connect team API key ID
+        required: false
+      notary_issuer:
+        description: App Store Connect team API issuer ID
         required: false
     outputs:
       artifact_id:
@@ -50,6 +72,19 @@ jobs:
             openssl rand -hex 32 > "$RUNNER_TEMP/package-key"
           fi
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-docs
+      - name: Configure the temporary Developer ID signing keychain
+        if: inputs.production
+        env:
+          FIXTURE: ${{ inputs.fixture }}
+          DEVELOPER_ID_P12: ${{ secrets.developer_id_p12 }}
+          DEVELOPER_ID_PASSWORD: ${{ secrets.developer_id_password }}
+          DEVELOPER_ID_IDENTITY: ${{ secrets.developer_id_identity }}
+          NOTARY_KEY_P8: ${{ secrets.notary_key_p8 }}
+          NOTARY_KEY_ID: ${{ secrets.notary_key_id }}
+          NOTARY_ISSUER: ${{ secrets.notary_issuer }}
+        run: bash packaging/macos/signing-keychain.sh
       - uses: Swatinem/rust-cache@v2
         if: ${{ !inputs.fixture }}
       - name: Build the signed bundle and seal the verified ZIP
@@ -86,12 +121,19 @@ jobs:
       - name: Verify the downloaded installation
         env:
           FIXTURE: ${{ inputs.fixture }}
+          PRODUCTION: ${{ inputs.production }}
           SHA256: ${{ steps.seal.outputs.sha256 }}
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
         run: |
           version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="crossglide-ui"))')
           args=()
           if [[ "$FIXTURE" == true ]]; then args+=(--fixture); fi
+          if [[ "$PRODUCTION" == true ]]; then args+=(--production); fi
           export PACKAGE_KEY="$(cat "$RUNNER_TEMP/package-key")"
           python3 packaging/macos/handoff.py target/download-macos --sha256 "$SHA256" --version "$version" "${args[@]}"
           echo "Accepted Mac artifact $ARTIFACT_ID from $GITHUB_SHA on $(uname -m), version $version, ZIP SHA-256 $SHA256." >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove the temporary signing keychain
+        if: always() && inputs.production
+        run: |
+          keychain="$RUNNER_TEMP/crossglide-signing.keychain-db"
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi

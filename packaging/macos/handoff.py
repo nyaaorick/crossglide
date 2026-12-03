@@ -62,11 +62,12 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--fixture", action="store_true")
+    parser.add_argument("--production", action="store_true")
     args = parser.parse_args()
     directory = args.directory.resolve()
     recover(directory, args.version, args.sha256, platform.machine(),
             output("git", "rev-parse", "HEAD"), args.fixture)
-    verify(directory, args.fixture)
+    verify(directory, args.fixture, args.production)
 
 
 if __name__ == "__main__":
