@@ -1,6 +1,6 @@
-# AirPlay screen mirroring
+# AirPlay mirroring and separate displays
 
-For personal/v0.1.6, Crossglide runs UxPlay 1.73.6 as a separate, locally installed executable.
+Crossglide runs UxPlay 1.73.6 as a separate, locally installed executable.
 
 | Component | Interface and ownership |
 | --- | --- |
@@ -47,6 +47,31 @@ The ready status means UxPlay has opened its listening sockets. Confirm LAN visi
 6. Choose **Stop AirPlay receiver** in the tray or press Ctrl+C in the foreground command. Check that the renderer and child exit, the service disappears, and the receiver ports can be reused. Start again and check for one Crossglide entry.
 
 **Native observations for #4 and #12 — skipped on Linux.** This runner has no Mac Control Center sender or Windows graphical desktop. Sender cancellation, authorized first frame and format, changed desktop, first frame after reconnect, closing the mirror window, and windowed and fullscreen playback with the Windows Direct3D 11 sink remain unobserved.
+
+## Use Crossglide as a separate Mac display
+
+UxPlay exposes a display to the sending Mac, which chooses which desktop to stream. Keep the same Crossglide receiver running when you switch between mirroring and extension. **Fullscreen mirroring** on Windows controls the size of the playback window in either mode.
+
+1. **Record the baseline.** Before connecting, open **System Settings → Displays** on the sender. Record the main display, the arrangement of all attached displays and their resolutions. Run `sw_vers` for the sender version and build. On the receiver, record the OS build, the Crossglide version or Git revision, the path of the running tray or foreground executable, the UxPlay executable path and its `-v` output, and `gst-inspect-1.0 --version`. Identify which machine ran each command.
+2. **Connect and extend.** Start the receiver and authorize from the Mac as described above. Open **Control Center → Screen Mirroring**, select **Use as Separate Display** for Crossglide, or select Crossglide in **System Settings → Displays** and choose **Extended display** under **Use as**. Check the arrangement for an additional desktop and note which edge joins it to the primary display.
+3. **Identify both desktops.** Leave a document reading “Mac primary” on the primary display. Drag a second document reading “Crossglide extended” across the shared edge. Edit it on the extended desktop and check that only the receiver shows the edit while the primary document stays visible on the Mac. Save the Displays arrangement and a photo showing both screens together, or simultaneous captures of each screen. Crop out private content and pairing codes.
+4. **Switch back to mirroring.** Choose the option to mirror the main display. Verify that the receiver now shows “Mac primary” and follows an edit there. Record the mirrored topology and receiver image.
+5. **Disconnect and reconnect.** Select separate display again, then disconnect Crossglide from Screen Mirroring. Compare the remaining arrangement and main display with the baseline. Check that the receiver stops showing the desktop and the tray returns to **Stop AirPlay receiver** with no session suffix. Reconnect, enter the new code, select separate display and move the second document again. Capture both screens with fresh text in the receiver document.
+
+For a comparable topology record, run `system_profiler SPDisplaysDataType` on the Mac before connection, after extension, after switching back to mirroring, after disconnection and after reconnecting in extended mode. Keep the relevant display names, resolutions, main display and mirroring state alongside the pictures for each stage.
+
+**Native compatibility for #13 (personal/v0.1.7 target).** Skipped on the Linux runner. No sending macOS version or receiving Windows build was exercised for extension. The system UI, independent window contents, mirror switch, topology restoration and extension after reconnect have no native captures from this run. The earlier packaged Mac discovery check below covers a different operation.
+
+### Linux receiver observations for #13
+
+On Debian 12 aarch64 (kernel `6.1.0-56-cloud-arm64`), both the RTSP client and receiver ran in this checkout on the Linux host. Crossglide 0.1.5 at `d9854a004c63` ran from `target/debug/crossglide-airplay` and launched upstream UxPlay 1.73.6 from `target/p13/build/uxplay`, with GStreamer 1.22.0, Xvfb and Avahi 0.8. To repeat with a local UxPlay build, substitute its absolute executable path.
+
+```sh
+cargo build --locked -p crossglide-airplay
+CROSSGLIDE_UXPLAY="$PWD/target/p13/build/uxplay" xvfb-run -a python3 scripts/verify_uxplay_linux.py target/debug/crossglide-airplay
+```
+
+Four loopback clients across two receiver launches read the same display UUID and 1920 × 1080 pixel dimensions from `GET /info`. Each client received `401 Unauthorized` on setup and disconnected. On SIGTERM (port 41157) and SIGINT (port 39911), the child exited, the Bonjour service disappeared and a fresh socket bound the port. These are receiver-side observations. The Mac topology and two-screen content checks above require an authorized graphical session.
 
 ## Linux verification for personal/v0.1.6
 
@@ -109,4 +134,4 @@ On macOS the test scopes the system browser and resolver to a non-loopback IPv4 
 
 An earlier local prototype launched a separately built [UxPlay 1.73.6](https://github.com/FDH2/UxPlay/tree/v1.73.6) (main program GPL-3.0-or-later) with GStreamer 1.28.9. On the same Mac, Bonjour added and removed its service on interfaces 1 and 11. Across two starts, ports changed from 64782 to 64878 while `deviceid` and `pk` stayed stable. A local probe received `RTSP/1.0 200 OK` for `GET /info` and, in a separate run, for `POST /pair-pin-start`. Those protocol responses came from UxPlay.
 
-The earlier Control Center automation returned `osascript is not allowed assistive access. (-1719)`. Issue #28 tracks native list appearance, selection with a corresponding receiver event, disappearance on stop, and a single entry after restart. Issue #12 tracks the first authorized frame and #13 tracks extended desktop operation.
+The earlier Control Center automation returned `osascript is not allowed assistive access. (-1719)`. Issue #28 tracks native list appearance, selection with a corresponding receiver event, disappearance on stop, and a single entry after restart. Issue #12 tracks the first authorized frame and the separate-display procedure above covers #13.

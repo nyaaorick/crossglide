@@ -77,9 +77,11 @@ Both tray icons turn green when they're connected, and PC audio starts playing o
 
 Settings live in `agent.toml` in `~/Library/Application Support/crossglide` on the Mac and `%APPDATA%\crossglide` on the PC (`[touch] edges`, `hotkey`, and whether the Command key acts as Windows or Ctrl). Logs are in `agent.log` beside it.
 
-## AirPlay screen mirroring
+## AirPlay mirroring and extended desktop
 
 AirPlay reception starts off. Install UxPlay 1.73.6 on the receiver, then choose **Start AirPlay receiver** in the Windows tray or Mac menu. For fullscreen on Windows, check **Fullscreen mirroring** before starting. On the sending Mac choose **Control Center → Screen Mirroring → Crossglide** and enter the code from the receiver’s tray menu. Choose **Stop AirPlay receiver** to end reception. The Linux checks cover receiver lifecycle and authorization challenges. Native Mac-to-Windows playback and fullscreen viewing are pending. [Windows installation and verification steps](docs/airplay.md).
+
+To use the receiver for a second desktop, choose **Use as Separate Display** on the sending Mac, then drag a window across the shared display edge. Native extended-desktop verification is pending. [Separate-display setup and verification](docs/airplay.md#use-crossglide-as-a-separate-mac-display).
 
 ## Repository
 

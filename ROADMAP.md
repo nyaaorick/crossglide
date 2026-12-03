@@ -45,7 +45,8 @@ Each milestone lists its tasks and a **Done when** condition. A milestone is fin
 ### AirPlay screen mirroring
 
 - **Discovery (#10).** The packaged macOS app has been tested for Bonjour publication and withdrawal on Wi-Fi, TCP acceptance, cleanup after failure and stable identity across restarts. #28 tracks the four Control Center observations on an authorized Mac: appearance, a connection on selection, disappearance on stop and a single entry after restart. See the [Mac test record](docs/airplay.md).
-- **Mirroring (#4, #12).** The Windows tray can start and stop UxPlay and select windowed or fullscreen rendering. UxPlay handles sender authorization. Native Mac-to-PC playback, window close and reconnect observations are pending. #13 tracks extended desktop operation.
+- **Mirroring (#4, #12).** The Windows tray can start and stop UxPlay and select windowed or fullscreen rendering. UxPlay handles sender authorization. Native Mac-to-PC playback, window close and reconnect observations are pending.
+- **Separate Mac display (#13, personal/v0.1.7).** macOS selects the desktop streamed to the receiver. Native window placement, switching back to mirroring, disconnect and reconnect were skipped on Linux. See the [procedure and compatibility record](docs/airplay.md#use-crossglide-as-a-separate-mac-display).
 
 ## M0: Workspace
 

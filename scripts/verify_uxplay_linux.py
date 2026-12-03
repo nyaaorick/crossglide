@@ -1,4 +1,4 @@
-"""Exercise authorization cancellation and teardown with UxPlay 1.73.6 on Linux.
+"""Exercise display advertisement, authorization cancellation and teardown with UxPlay 1.73.6 on Linux.
 
 On a LAN without another Crossglide receiver, start Avahi, install avahi-utils
 and point CROSSGLIDE_UXPLAY at the installed receiver. From the checkout run
@@ -8,6 +8,7 @@ and point CROSSGLIDE_UXPLAY at the installed receiver. From the checkout run
 """
 
 import argparse
+from http.client import parse_headers
 from pathlib import Path
 import plistlib
 import queue
@@ -17,6 +18,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from uuid import UUID
 
 
 def endpoints():
@@ -45,6 +47,22 @@ def wait_for_service(published):
     raise RuntimeError("Timed out waiting for the Crossglide service")
 
 
+def read_display(client, response):
+    client.sendall(b"GET /info RTSP/1.0\r\nCSeq: 1\r\n\r\n")
+    if response.readline() != b"RTSP/1.0 200 OK\r\n":
+        raise RuntimeError("Receiver did not return its display information")
+    headers = parse_headers(response)
+    length = int(headers["Content-Length"])
+    if not 0 < length <= 1024 * 1024:
+        raise RuntimeError("Unexpected /info response size")
+    # Other fields can contain pairing material. Only retain display properties.
+    display, = plistlib.loads(response.read(length))["displays"]
+    size = (display["widthPixels"], display["heightPixels"])
+    if any(type(value) is not int or value <= 0 for value in size):
+        raise RuntimeError("Invalid advertised display dimensions")
+    return UUID(display["uuid"]), size
+
+
 def cancel_setup(port, expect):
     # UxPlay challenges the first SETUP before using the media key fields.
     # Supply dummy bytes, decline the challenge and close the control socket.
@@ -53,18 +71,20 @@ def cancel_setup(port, expect):
         fmt=plistlib.FMT_BINARY,
     )
     request = (
-        "SETUP rtsp://127.0.0.1/session RTSP/1.0\r\nCSeq: 1\r\n"
+        "SETUP rtsp://127.0.0.1/session RTSP/1.0\r\nCSeq: 2\r\n"
         "Content-Type: application/x-apple-binary-plist\r\n"
         f"Content-Length: {len(body)}\r\n\r\n"
     ).encode() + body
     with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
         expect(b"AirPlay session: Connected")
-        client.sendall(request)
         with client.makefile("rb") as response:
+            display = read_display(client, response)
+            client.sendall(request)
             if response.readline() != b"RTSP/1.0 401 Unauthorized\r\n":
                 raise RuntimeError("Expected the receiver's authorization challenge")
         expect(b"AirPlay session: waiting for authorization.")
     expect(b"AirPlay session: Disconnected")
+    return display
 
 
 def run(cli, state, stop_signal):
@@ -91,8 +111,9 @@ def run(cli, state, stop_signal):
         child = Path(f"/proc/{proc.pid}/task/{proc.pid}/children").read_text().split()
         if len(child) != 1:
             raise RuntimeError("Expected one supervised receiver")
-        cancel_setup(port, expect)
-        cancel_setup(port, expect)
+        display = cancel_setup(port, expect)
+        if cancel_setup(port, expect) != display:
+            raise RuntimeError("Advertised display changed after client disconnect")
         proc.send_signal(stop_signal)
         if proc.wait(timeout=15) != 0:
             raise RuntimeError("Foreground receiver failed during shutdown")
@@ -105,8 +126,11 @@ def run(cli, state, stop_signal):
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("", port))
             listener.listen()
+        width, height = display[1]
+        print(f"Advertised display: {width}x{height}, same UUID on reconnect")
         print(f"{stop_signal.name} on port {port}: both challenges canceled, no video, "
               "child reaped, advertisement withdrawn and port rebound")
+        return display
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -125,8 +149,9 @@ def main():
     if endpoints():
         raise RuntimeError("Stop the existing Crossglide receiver before running this check")
     with tempfile.TemporaryDirectory() as state:
-        run(cli, state, signal.SIGTERM)
-        run(cli, state, signal.SIGINT)
+        display = run(cli, state, signal.SIGTERM)
+        if run(cli, state, signal.SIGINT) != display:
+            raise RuntimeError("Advertised display changed after receiver restart")
 
 
 if __name__ == "__main__":
