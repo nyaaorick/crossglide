@@ -1,6 +1,7 @@
 """Exercise a local publisher, preview bootstrap, paired trays and rollback on a logged-in Mac."""
 
 from contextlib import ExitStack
+import fcntl
 import hashlib
 import json
 import os
@@ -64,9 +65,12 @@ def publisher(directory, installed, baseline):
             source = main.read_text()
             before_logging = "    if let Err(e) = app::start_logging"
             assert source.count(before_logging) == 1
+            load = "app::load_settings(dir, identity"
+            assert source.count(load) == 1
+            # Read settings beneath a regular file so only the candidate fails to start its agent.
+            source = source.replace(load, 'app::load_settings(&dir.join("agent.toml"), identity')
             main.write_text(source.replace(before_logging,
-                '    std::thread::sleep(Duration::from_secs(5));\n'
-                '    std::process::exit(73);\n' + before_logging))
+                '    std::thread::sleep(Duration::from_secs(5));\n' + before_logging))
             paths.append(path)
         if index == 2:
             path = "packaging/macos/package.py"
@@ -93,10 +97,53 @@ def observed(mac, peer, before, version, files):
     print(f"Connected on {version}, PID {mac.pid()}, stable executable {mac.exe}", flush=True)
 
 
-def interrupted_check(command, env, helper, mac, baseline, upgrade, commit):
+def lsof_pids(*args):
+    result = subprocess.run(["/usr/sbin/lsof", "-t", *args], capture_output=True, text=True)
+    if result.returncode not in (0, 1) or result.stderr:
+        raise RuntimeError(f"Cannot inspect {args}: {result.stderr}")
+    return {int(pid) for pid in result.stdout.splitlines()}
+
+
+def require_baseline(mac, process, when):
+    lock = mac.config / "crossglide.lock"
+    owners = lsof_pids(lock) if lock.exists() else set()
+    mapped = lsof_pids("-d", "txt", "-a", mac.exe)
+    if process.poll() is None and owners == {process.pid} and process.pid in mapped:
+        # lsof sees open descriptors. Confirm the tray holds an exclusive lock.
+        with lock.open("rb") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+    raise RuntimeError(f"Fixture lost baseline {when}: expected PID {process.pid}, "
+                       f"{mac.exe} mapped by {sorted(mapped)}, {lock} open by {sorted(owners)}, "
+                       f"process exit {process.poll()}")
+
+
+def check_busy_apply(mac, process, apply, helper):
+    journal = helper / "mac-transaction.json"
+    prepared = journal.read_bytes()
+    record = json.loads(prepared)
+    stage = mac.app.parent / (".crossglide-preview-" + record["id"]) / "Crossglide.app"
+    require_baseline(mac, process, "during preparation")
+    print(f"Applying with baseline {record['old']}, PID {process.pid}, executable {mac.exe}, "
+          f"lock {mac.config / 'crossglide.lock'}", flush=True)
+    result = apply()
+    if process.poll() is not None:
+        raise RuntimeError(f"Fixture lost baseline PID {process.pid} during busy apply "
+                           f"(tray exit {process.returncode}, helper exit {result.returncode})")
+    if result.returncode == 0:
+        raise AssertionError(f"Apply accepted a live baseline (PID {process.pid}): {result.stdout}")
+    assert "Quit Crossglide" in result.stderr, result.stderr
+    require_baseline(mac, process, "after busy refusal")
+    assert (helper / "installed-version").read_text().strip() == record["old"]
+    assert mac.app.stat().st_ino == record["old_inode"]
+    assert journal.read_bytes() == prepared and stage.stat().st_ino == record["new_inode"]
+
+
+def interrupted_check(command, env, helper, mac, original, baseline, upgrade, commit):
     journal = helper / "mac-transaction.json"
     marker = helper / "build-started"
-    pid = mac.pid()
     process = subprocess.Popen(command, start_new_session=True,
                                env=dict(env, PREVIEW_TEST_BUILD_MARKER=str(marker)))
     try:
@@ -119,7 +166,8 @@ def interrupted_check(command, env, helper, mac, baseline, upgrade, commit):
         process.wait(timeout=10)
     assert process.returncode == -signal.SIGKILL
     assert journal.read_bytes() == before
-    assert pid and mac.pid() == pid and mac.app.stat().st_ino == record["old_inode"]
+    require_baseline(mac, original, "during interrupted preparation")
+    assert mac.app.stat().st_ino == record["old_inode"]
     assert (helper / "installed-version").read_text().strip() == baseline
     run("codesign", "--verify", "--strict", mac.app)
 
@@ -130,12 +178,16 @@ def interrupted_check(command, env, helper, mac, baseline, upgrade, commit):
     assert stage["phase"] == "prepared" and stage["new"] == upgrade and stage["commit"] == commit
     assert stage["id"] != record["id"] and not partial.exists()
     assert subprocess.run(command, env=env, timeout=10).returncode == 10
-    assert journal.read_bytes() == prepared and mac.pid() == pid
+    assert journal.read_bytes() == prepared
     print(f"Installed {baseline}, candidate {upgrade}: interrupted preparing, prepared, reused",
           flush=True)
 
 
 def exercise(directory, archive, baseline):
+    with archive.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    print(f"Fixture revision {output('git', '-C', ROOT, 'rev-parse', 'HEAD')}, "
+          f"baseline {archive.name}, SHA-256 {digest}", flush=True)
     installed = directory / "bootstrap"
     installed.mkdir(mode=0o700)
     for source in (ROOT / "packaging/preview/trust/preview_source.py",
@@ -155,10 +207,12 @@ def exercise(directory, archive, baseline):
               "import preview_source; preview_source.REMOTE = sys.argv.pop(1); "
               "runpy.run_module('preview', run_name='__main__')")
 
+    def invoke(*args, **kwargs):
+        return subprocess.run([sys.executable, "-IB", "-c", launch, str(installed), repo.as_uri(),
+                               "--app", str(mac.app), *args], env=env, text=True, **kwargs)
+
     def preview(*args, failure=None):
-        result = subprocess.run([sys.executable, "-IB", "-c", launch, str(installed), repo.as_uri(),
-                                 "--app", str(mac.app), *args], env=env,
-                                stderr=subprocess.PIPE if failure else None, text=True)
+        result = invoke(*args, stderr=subprocess.PIPE if failure else None)
         if failure:
             print(result.stderr, end="", flush=True)
             assert result.returncode != 0 and failure in result.stderr, args
@@ -179,7 +233,10 @@ def exercise(directory, archive, baseline):
         mac.plist.write_bytes(plistlib.dumps(dict(Label="com.crossglide.tray",
                                                   ProgramArguments=[str(mac.exe)], RunAtLoad=True)))
         before = offsets()
-        mac.start()
+        original = subprocess.Popen([mac.exe], env=env, cwd=mac.app.parent,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cleanup.callback(original.wait, timeout=10)
+        cleanup.callback(original.terminate)
         peer.start()
         wait(lambda: "connected to " in mac.log()[before[0]:])
         # The tray rewrites an enabled LaunchAgent through the menu's production code on launch.
@@ -187,7 +244,6 @@ def exercise(directory, archive, baseline):
         files = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in
                  (mac.config / "agent.toml", mac.config / "cert.pem", mac.config / "key.pem", mac.plist)}
         observed(mac, peer, before, baseline, files)
-        original = mac.pid()
         # Advertise just the approved upgrade during automatic discovery.
         feed = directory / "check-feed.git"
         tag = f"refs/tags/personal/v{upgrade}"
@@ -196,12 +252,14 @@ def exercise(directory, archive, baseline):
         commit = output("git", "-C", feed, "rev-parse", tag + "^{commit}")
         check = [sys.executable, "-IB", "-c", launch, str(installed), feed.as_uri(),
                  "--app", str(mac.app), "check"]
-        interrupted_check(check, env, installed, mac, baseline, upgrade, commit)
-        preview("apply-on-exit", failure="Quit Crossglide")
-        assert mac.pid() == original and state.read_text().strip() == baseline
-        mac.stop()
+        interrupted_check(check, env, installed, mac, original, baseline, upgrade, commit)
+        check_busy_apply(mac, original, lambda: invoke("apply-on-exit", capture_output=True), installed)
+        original.terminate()
+        original.wait(timeout=10)
+        peer.stop()
         before = offsets()
         preview("apply-on-exit")
+        peer.start()
         observed(mac, peer, before, upgrade, files)
         assert state.read_text().strip() == upgrade
 
@@ -220,15 +278,16 @@ def exercise(directory, archive, baseline):
             run("launchctl", "bootout", domain + "/" + job["Label"])
         wait(lambda: not mac.pid())
         mac.start()
-        original = mac.pid()
+        upgraded_pid = mac.pid()
         for rejected, reason in ((baseline, "newer version"), (bad_tag, "ssh-keygen"),
                                  (bad_build, "fixture packaging failure")):
             preview("prepare", rejected, failure=reason)
-            assert mac.pid() == original and state.read_text().strip() == upgrade
+            assert mac.pid() == upgraded_pid and state.read_text().strip() == upgrade
         preview("prepare", crash)
         mac.stop()
         before = offsets()
-        preview("apply-on-exit", failure="exit 73")
+        preview("apply-on-exit", failure="exit 1)")
+        assert "the preview agent failed to start" in mac.log()[before[0]:]
         observed(mac, peer, before, upgrade, files)
         assert state.read_text().strip() == upgrade
         recovered_pid = mac.pid()

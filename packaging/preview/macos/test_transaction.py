@@ -45,6 +45,20 @@ class TransactionFixture(unittest.TestCase):
         return contents
 
 
+class BusyTransactionTests(TransactionFixture):
+    def test_lock_holder_keeps_candidate_staged(self):
+        self.tx.prepare("1.0.1")
+        before = self.tx.journal.read_bytes()
+        with (patch.object(preview, "holders", side_effect=lambda path:
+                           {os.getpid()} if path == preview.tray_lock() else set()),
+              self.assertRaisesRegex(ValueError, "Quit Crossglide")):
+            self.tx.apply()
+        self.assertEqual(self.tx.current(), "1.0.0")
+        self.assertEqual(self.tx.journal.read_bytes(), before)
+        preview.Transaction(self.app).validate_stage()
+        self.start.assert_not_called()
+
+
 class InterruptedPreparationTests(TransactionFixture):
     def setUp(self):
         super().setUp()
