@@ -90,9 +90,6 @@ try {
     $tray.WaitForExit()
 }
 
-python -B packaging/windows/verify_airplay.py $exe $log
-if ($LASTEXITCODE) { throw 'Installed AirPlay tray verification failed' }
-
 # 两个独立身份互相固定指纹；托盘继续从安装版的默认配置目录读取设置。
 $agent = Resolve-Path 'target/x86_64-pc-windows-msvc/release/crossglide-agent.exe'
 $peerDir = Join-Path $env:TEMP 'crossglide-peer'
@@ -184,6 +181,10 @@ try {
         $tray.WaitForExit()
     }
 }
+# Starting the receiver creates per-user state next to the installed payload.
+python -B packaging/windows/verify_airplay.py $exe $log
+if ($LASTEXITCODE) { throw 'Installed AirPlay tray verification failed' }
+
 $fixture = Join-Path $env:TEMP 'crossglide-upgrade'
 New-Item $fixture -ItemType Directory | Out-Null
 foreach ($notice in 'THIRD-PARTY.txt', 'COPYRIGHT-library.html') {
