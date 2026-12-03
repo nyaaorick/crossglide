@@ -1,0 +1,268 @@
+name: Verify native release assets
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit SHA of the selected ref
+        required: true
+        type: string
+      distribution:
+        description: Native handoff to verify
+        type: choice
+        options: [fixture, candidate]
+        default: fixture
+      fault:
+        description: Exercise a fixture failure before assembling release assets
+        type: choice
+        options: [none, missing-key, wrong-key, replacement, unavailable-id]
+        default: none
+      publish:
+        description: Publish the approved candidate from its vVERSION tag
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+      distribution:
+        type: string
+        default: fixture
+      fault:
+        type: string
+        default: none
+      publish:
+        type: boolean
+        default: false
+    secrets:
+      MACOS_PACKAGE_KEY:
+        description: Caller-held single-line ZIP handoff passphrase
+        required: false
+      MACOS_DEVELOPER_ID_P12:
+        description: Base64 Developer ID Application certificate and key
+        required: false
+      MACOS_DEVELOPER_ID_PASSWORD:
+        description: Password of the Developer ID PKCS12 archive
+        required: false
+      MACOS_DEVELOPER_ID_IDENTITY:
+        description: SHA-1 identity of the Developer ID certificate
+        required: false
+      MACOS_NOTARY_KEY_P8:
+        description: Base64 App Store Connect API private key
+        required: false
+      MACOS_NOTARY_KEY_ID:
+        description: App Store Connect key ID
+        required: false
+      MACOS_NOTARY_ISSUER:
+        description: App Store Connect issuer ID
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+      - id: check
+        shell: bash
+        env:
+          COMMIT: ${{ inputs.commit }}
+          MODE: ${{ inputs.distribution }}
+          FAULT: ${{ inputs.fault }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          [[ "$COMMIT" == "$GITHUB_SHA" ]]
+          [[ "$MODE" == fixture || "$MODE" == candidate ]]
+          [[ "$FAULT" =~ ^(none|missing-key|wrong-key|replacement|unavailable-id)$ ]]
+          [[ "$MODE" == fixture || "$FAULT" == none ]]
+          version=$(python3 packaging/release/assets.py version)
+          if [[ "$PUBLISH" == true ]]; then
+            [[ "$MODE" == candidate && "$GITHUB_REF" == "refs/tags/v$version" ]]
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  mac:
+    needs: source
+    uses: ./.github/workflows/package-macos.yml
+    with:
+      handoff: true
+      fixture: ${{ inputs.distribution == 'fixture' }}
+      production: ${{ inputs.distribution == 'candidate' }}
+    secrets:
+      package_key: ${{ inputs.fault != 'missing-key' && secrets.MACOS_PACKAGE_KEY || '' }}
+      developer_id_p12: ${{ inputs.distribution == 'candidate' && secrets.MACOS_DEVELOPER_ID_P12 || '' }}
+      developer_id_password: ${{ inputs.distribution == 'candidate' && secrets.MACOS_DEVELOPER_ID_PASSWORD || '' }}
+      developer_id_identity: ${{ inputs.distribution == 'candidate' && secrets.MACOS_DEVELOPER_ID_IDENTITY || '' }}
+      notary_key_p8: ${{ inputs.distribution == 'candidate' && secrets.MACOS_NOTARY_KEY_P8 || '' }}
+      notary_key_id: ${{ inputs.distribution == 'candidate' && secrets.MACOS_NOTARY_KEY_ID || '' }}
+      notary_issuer: ${{ inputs.distribution == 'candidate' && secrets.MACOS_NOTARY_ISSUER || '' }}
+
+  windows:
+    needs: source
+    uses: ./.github/workflows/package-windows.yml
+    with:
+      distribution: ${{ inputs.distribution }}
+
+  receive:
+    needs: [source, mac, windows]
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+      MAC_ID: ${{ needs.mac.outputs.artifact_id }}
+      MAC_SHA256: ${{ needs.mac.outputs.sha256 }}
+      WINDOWS_ID: ${{ needs.windows.outputs.artifact_id }}
+      WINDOWS_SHA256: ${{ needs.windows.outputs.sha256 }}
+      DISTRIBUTION: ${{ inputs.distribution }}
+    outputs:
+      artifact_id: ${{ steps.stage.outputs.artifact-id }}
+      mac_arch: ${{ steps.request.outputs.mac_arch }}
+      mac_approval: ${{ steps.review.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-docs
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Record the producer and requested Mac IDs before downloading
+        id: request
+        env:
+          FAULT: ${{ inputs.fault }}
+        run: |
+          [[ "$MAC_ID" =~ ^[1-9][0-9]*$ && "$MAC_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          requested=$MAC_ID
+          if [[ "$FAULT" == unavailable-id ]]; then
+            requested=1
+            if [[ "$MAC_ID" == 1 ]]; then requested=2; fi
+          fi
+          echo "artifact_id=$requested" >> "$GITHUB_OUTPUT"
+          echo "mac_arch=$(uname -m)" >> "$GITHUB_OUTPUT"
+          echo "Mac producer ID $MAC_ID, requested ID $requested, verified ZIP SHA-256 $MAC_SHA256. Run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT, commit $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.request.outputs.artifact_id }}
+          merge-multiple: true
+          path: target/download-macos
+      - name: Recover and verify the downloaded Mac ZIP
+        shell: bash
+        env:
+          PACKAGE_KEY: ${{ secrets.MACOS_PACKAGE_KEY }}
+          FAULT: ${{ inputs.fault }}
+          REQUESTED: ${{ steps.request.outputs.artifact_id }}
+        run: |
+          [[ "$REQUESTED" == "$MAC_ID" ]]
+          options=(--production)
+          if [[ "$DISTRIBUTION" == fixture ]]; then options=(--fixture); fi
+          if [[ "$FAULT" == wrong-key ]]; then export PACKAGE_KEY="wrong-$PACKAGE_KEY"; fi
+          if [[ "$FAULT" == replacement ]]; then
+            python3 packaging/macos/test_handoff.py --replace-fixture target/download-macos
+          fi
+          python3 packaging/macos/handoff.py target/download-macos --version "$VERSION" --sha256 "$MAC_SHA256" "${options[@]}"
+      - name: Review the actual Mac package for redistribution
+        id: review
+        if: inputs.distribution == 'candidate'
+        run: |
+          zip="target/download-macos/Crossglide-$VERSION-macos-$(uname -m).zip"
+          python3 packaging/release/audit_macos.py inspect "$zip" --artifact-id "$MAC_ID"
+          bash packaging/release/windows/approval.sh 1800 macos > "$RUNNER_TEMP/mac-approval.json"
+          python3 packaging/release/audit_macos.py approve "$zip" --artifact-id "$MAC_ID" --approval "$RUNNER_TEMP/mac-approval.json"
+          echo "sha256=$(shasum -a 256 "$RUNNER_TEMP/mac-approval.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/verify-windows-handoff
+        with:
+          mode: ${{ inputs.distribution }}
+          artifact_id: ${{ needs.windows.outputs.artifact_id }}
+          sha256: ${{ needs.windows.outputs.sha256 }}
+          manifest_sha256: ${{ needs.windows.outputs.manifest_sha256 }}
+      - name: Map the verified bytes to updater targets
+        env:
+          MAC_ARCH: ${{ steps.request.outputs.mac_arch }}
+        run: python3 packaging/release/assets.py assemble
+      - uses: actions/upload-artifact@v4
+        id: stage
+        with:
+          name: Crossglide-${{ inputs.distribution }}-${{ env.VERSION }}-${{ github.run_attempt }}
+          path: target/release-assets/
+          if-no-files-found: error
+
+  download:
+    needs: [mac, windows, receive]
+    runs-on: ubuntu-latest
+    env:
+      MAC_ARCH: ${{ needs.receive.outputs.mac_arch }}
+      MAC_ID: ${{ needs.mac.outputs.artifact_id }}
+      MAC_SHA256: ${{ needs.mac.outputs.sha256 }}
+      WINDOWS_ID: ${{ needs.windows.outputs.artifact_id }}
+      WINDOWS_SHA256: ${{ needs.windows.outputs.sha256 }}
+      DISTRIBUTION: ${{ inputs.distribution }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+      - env:
+          ID: ${{ needs.receive.outputs.artifact_id }}
+        run: '[[ "$ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.receive.outputs.artifact_id }}
+          merge-multiple: true
+          path: target/release-assets
+      - run: python3 packaging/release/assets.py verify
+
+  publish:
+    needs: [source, mac, windows, receive, download]
+    if: inputs.publish && inputs.distribution == 'candidate' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      MAC_ARCH: ${{ needs.receive.outputs.mac_arch }}
+      MAC_ID: ${{ needs.mac.outputs.artifact_id }}
+      MAC_SHA256: ${{ needs.mac.outputs.sha256 }}
+      WINDOWS_ID: ${{ needs.windows.outputs.artifact_id }}
+      WINDOWS_SHA256: ${{ needs.windows.outputs.sha256 }}
+      DISTRIBUTION: candidate
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.receive.outputs.artifact_id }}
+          merge-multiple: true
+          path: target/release-assets
+      - run: python3 packaging/release/assets.py verify
+      - uses: ./.github/actions/verify-windows-handoff
+        with:
+          mode: candidate
+          artifact_id: ${{ needs.windows.outputs.artifact_id }}
+          sha256: ${{ needs.windows.outputs.sha256 }}
+          manifest_sha256: ${{ needs.windows.outputs.manifest_sha256 }}
+      - name: Verify current approval, publish the checked files and record the download
+        env:
+          MAC_APPROVAL: ${{ needs.receive.outputs.mac_approval }}
+          VERSION: ${{ needs.source.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash packaging/release/windows/approval.sh 0 macos > "$RUNNER_TEMP/mac-approval.json"
+          printf '%s  %s\n' "$MAC_APPROVAL" "$RUNNER_TEMP/mac-approval.json" | sha256sum --check
+          [[ "$GITHUB_REF" == "refs/tags/v$VERSION" ]]
+          git fetch --no-tags origin "$GITHUB_REF"
+          [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$GITHUB_SHA" ]]
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease \
+            --title "Crossglide $VERSION installers" \
+            --notes "The Mac app is signed with Developer ID and notarized. The Windows preview uses a runner-local test certificate. [Code signing policy](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/code-signing.md)." \
+            target/release-assets/*
+          gh release download "$GITHUB_REF_NAME" --dir target/release-download
+          python3 packaging/release/assets.py verify target/release-download
+          gh release edit "$GITHUB_REF_NAME" --draft=false
+          echo "Published verified installers for $GITHUB_SHA: https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME" >> "$GITHUB_STEP_SUMMARY"
