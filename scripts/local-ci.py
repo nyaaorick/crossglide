@@ -32,23 +32,15 @@ def review_record(directory, name, root):
 
 
 def review_base(directory, root, head):
+    """The base of the candidate pworkflow verifies: `request.json` in PWF_REVIEW_DIR, outside the checkout."""
     if directory.is_relative_to(root):
         raise ValueError("The review directory must be outside the checkout")
     request = review_record(directory, "request.json", root)
-    version = review_record(directory, "pr-version.json", root)
-    repository = "nyaaorick/crossglide"
-    if request.get("SPEC_REPO") != repository or version.get("repository") != repository:
-        raise ValueError(f"The request and PR version must identify {repository}")
-    if version.get("base_ref") != "main":
-        raise ValueError("The PR version must target main")
-    number = version.get("number")
-    if type(number) is not int or number <= 0 or type(request.get("PR")) is not int or request["PR"] != number:
-        raise ValueError("PR must match the recorded PR number")
-    if request.get("HEAD_SHA") != head or version.get("head_sha") != head:
-        raise ValueError(f"HEAD_SHA and the PR version must match the checked-out commit {head}")
-    base = version.get("base_sha")
-    if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}", base) or request.get("BASE_SHA") != base:
-        raise ValueError("BASE_SHA must match the full commit SHA in the PR version")
+    if request.get("HEAD_SHA") != head:
+        raise ValueError(f"HEAD_SHA must match the checked-out commit {head}")
+    base = request.get("BASE_SHA")
+    if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}", base):
+        raise ValueError("BASE_SHA must be a full commit SHA")
     return base
 
 

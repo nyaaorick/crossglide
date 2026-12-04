@@ -29,14 +29,10 @@ class LocalCI(unittest.TestCase):
         self.write("child.rs", "fn child(){ }\n")
         self.write("parent.rs", "mod child;\n")
         (self.repo / "fixture.toml").symlink_to("README.md")
-        self.pin_path = self.root / "pr-version.json"
-        self.pin = {"repository": "nyaaorick/crossglide", "number": 46, "base_ref": "main"}
         self.base = self.commit("README.md", "child.rs", "parent.rs", "fixture.toml")
         self.git("update-ref", "refs/remotes/origin/main", self.base)
-        self.request = {"SPEC_REPO": "nyaaorick/crossglide", "PR": 46,
-                        "BASE_SHA": self.base, "HEAD_SHA": self.base}
-        self.pin["base_sha"] = self.base
-        self.record_pin()
+        # What pworkflow's local CI writes (pwf/verify.py): the pinned base and head, outside the checkout.
+        self.request = {"BASE_SHA": self.base, "HEAD_SHA": self.base}
         self.env = {**os.environ, "PWF_REVIEW_DIR": str(self.root)}
 
     def git(self, *args):
@@ -50,16 +46,11 @@ class LocalCI(unittest.TestCase):
     def commit(self, *paths):
         self.git("add", "--", *paths)
         self.git("commit", "-qm", "Fixture")
-        head = self.git("rev-parse", "HEAD")
-        self.pin["head_sha"] = head
-        self.record_pin()
-        return head
+        return self.git("rev-parse", "HEAD")
 
-    def record_pin(self):
-        self.pin_path.write_text(json.dumps(self.pin))
-
-    def gate(self, case, exit_code, message):
-        (self.root / "request.json").write_text(json.dumps(self.request))
+    def gate(self, case, exit_code, message, write=True):
+        if write:
+            (self.root / "request.json").write_text(json.dumps(self.request))
         start = time.monotonic()
         result = subprocess.run([sys.executable, "-I", SCRIPT], cwd=self.repo, env=self.env,
                                 capture_output=True, text=True, timeout=11)
@@ -75,7 +66,7 @@ class LocalCI(unittest.TestCase):
         head = self.commit("bad.toml")
         unrelated = self.git("commit-tree", "HEAD^{tree}", "-m", "Unrelated root")
         for key, invalid in (("HEAD_SHA", None), ("HEAD_SHA", self.base), ("BASE_SHA", None),
-                             ("BASE_SHA", "f" * 40), ("BASE_SHA", unrelated), ("BASE_SHA", head)):
+                             ("BASE_SHA", "main"), ("BASE_SHA", unrelated[:12])):
             with self.subTest(key=key, invalid=invalid):
                 self.request.update(BASE_SHA=self.base, HEAD_SHA=head)
                 if invalid is None:
@@ -84,24 +75,15 @@ class LocalCI(unittest.TestCase):
                     self.request[key] = invalid
                 self.gate(f"{key}={invalid}", 1, key)
 
-    def test_version_record(self):
-        self.pin_path.unlink()
-        self.gate("missing pin", 1, "pr-version.json")
-        for key, value in (("repository", "other/crossglide"), ("base_ref", "other"),
-                           ("number", 47), ("head_sha", "f" * 40), ("base_sha", None)):
-            with self.subTest(key=key):
-                self.pin_path.write_text(json.dumps({**self.pin, key: value}))
-                self.gate(f"pin {key} mismatch", 1, "Local CI failed")
-        self.write("pin.json", json.dumps(self.pin))
-        self.pin_path.unlink()
-        self.pin_path.symlink_to(self.repo / "pin.json")
-        self.gate("checkout-supplied pin", 1, "outside the checkout")
+    def test_request_comes_from_outside_the_checkout(self):
+        self.write("request.json", json.dumps(self.request))
+        (self.root / "request.json").symlink_to(self.repo / "request.json")
+        self.gate("checkout-supplied request", 1, "outside the checkout", write=False)
 
     def test_pinned_base_must_resolve_and_share_history(self):
         unrelated = self.git("commit-tree", "HEAD^{tree}", "-m", "Unrelated")
         for base in ("f" * 40, unrelated):
-            self.pin["base_sha"] = self.request["BASE_SHA"] = base
-            self.record_pin()
+            self.request["BASE_SHA"] = base
             self.gate(f"invalid pinned base {base}", 1, "Local CI failed")
 
     def test_clean_head(self):
@@ -142,8 +124,7 @@ class LocalCI(unittest.TestCase):
                 self.gate(name, 1, "Local CI failed")
                 # Each diff contains only this subtest's input.
                 self.git("update-ref", "refs/remotes/origin/main", self.request["HEAD_SHA"])
-                self.pin["base_sha"] = self.request["BASE_SHA"] = self.request["HEAD_SHA"]
-                self.record_pin()
+                self.request["BASE_SHA"] = self.request["HEAD_SHA"]
 
     def test_type_change(self):
         (self.repo / "fixture.toml").unlink()
